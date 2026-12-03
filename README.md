@@ -40,7 +40,7 @@ Welche Tastatur kommt: Wer den Schreibmodus mit dem Controller (A) startet, beko
 PC-Tastatur. In den Einstellungen lässt sich das auf *Immer* oder *Nie* stellen (z. B. für PlayStation-Controller,
 die nicht über XInput laufen).
 
-**Speicherung:** pro Charakter, im Speicher des Handys (`Documents\My Games\Starfield\PhoneBank\<Charakter>\`).
+**Speicherung:** pro Charakter, im App-Speicher des Handys.
 Höchstens 950 Einträge; ist das Logbuch voll, weichen die ältesten automatischen Einträge. Wird ein älterer Spielstand
 geladen, erscheinen Einträge, die „später“ geschrieben wurden, grau (oder auf Wunsch gar nicht). Wird das Handy
 während des Schreibens weggesteckt, bleibt der Text als Entwurf erhalten.

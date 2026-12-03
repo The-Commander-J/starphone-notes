@@ -5,6 +5,7 @@
 // runs under g_lock. Write mode: the keyboard reader (src/win/input.*) queues keys on the game window's thread; the
 // app takes them on its timer.
 
+#include "RE/Starfield.h"
 #include "SFSE/SFSE.h"
 
 #include "StarPhoneAPI.h"
