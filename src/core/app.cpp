@@ -14,8 +14,7 @@ namespace Notes
 	namespace
 	{
 		constexpr int kBarNew = 4, kBarSearch = 5, kBarSettings = 6, kBarCount = 7;  // 0..3: the tabs
-		constexpr int kFieldTitle = 0, kFieldCat = 1, kFieldText = 2, kFieldSave = 3, kFieldDiscard = 4, kFieldSearch = 9;
-		constexpr int kSettingRows = 8;
+		constexpr int kFieldTitle = 0, kFieldText = 2, kFieldSave = 3, kFieldDiscard = 4, kFieldSearch = 9;
 
 		std::string FirstLine(const std::string& a_text, std::size_t a_max)
 		{
@@ -39,7 +38,7 @@ namespace Notes
 	std::string Settings::Save() const
 	{
 		nlohmann::json j = { { "language", language }, { "osk", osk }, { "mission", autoMission }, { "place", autoPlace }, { "level", autoLevel },
-			{ "photo", autoPhoto }, { "hideFuture", hideFuture }, { "widget", widget } };
+			{ "photo", autoPhoto }, { "autoLog", autoLog }, { "hideFuture", hideFuture }, { "widget", widget } };
 		return j.dump();
 	}
 
@@ -54,6 +53,7 @@ namespace Notes
 			autoPlace = j.value("place", true);
 			autoLevel = j.value("level", true);
 			autoPhoto = j.value("photo", false);
+			autoLog = j.value("autoLog", true);
 			hideFuture = j.value("hideFuture", false);
 			widget = j.value("widget", true);
 		} catch (...) {
@@ -83,10 +83,11 @@ namespace Notes
 
 	void App::Subscribe()
 	{
-		m_host.Subscribe("quest_update", m_settings.autoMission);
-		m_host.Subscribe("location_change", m_settings.autoPlace);
-		m_host.Subscribe("level_up", m_settings.autoLevel);
-		m_host.Subscribe("photo_taken", m_settings.autoPhoto);
+		const bool on = m_settings.autoLog;
+		m_host.Subscribe("quest_update", on && m_settings.autoMission);
+		m_host.Subscribe("location_change", on && m_settings.autoPlace);
+		m_host.Subscribe("level_up", on && m_settings.autoLevel);
+		m_host.Subscribe("photo_taken", on && m_settings.autoPhoto);
 	}
 
 	// ---- entries in the phone's store (per character): "index" = ids, "e<id>" = one entry as JSON ----
@@ -257,6 +258,7 @@ namespace Notes
 			return std::string();
 		};
 		Entry e = NewEntry();
+		if (!m_settings.autoLog) return;
 		if (a_topic == "quest_update" && m_settings.autoMission) {
 			const std::string kind = str("kind"), quest = Trim(str("quest")), goal = Trim(str("goal"));
 			if (quest.empty()) return;
@@ -395,9 +397,14 @@ namespace Notes
 		int64_t selId = m_sel >= 0 && m_sel < int(m_vis.size()) ? m_entries[std::size_t(m_vis[std::size_t(m_sel)])].id : 0;
 		m_vis.clear();
 		const bool searching = !m_search.text.empty();
+		{
+			const auto tabs = Tabs();
+			if (std::find(tabs.begin(), tabs.end(), m_tab) == tabs.end()) m_tab = tabs[0];
+		}
 		for (int i = 0; i < int(m_entries.size()); ++i) {
 			const Entry& e = m_entries[std::size_t(i)];
 			if (m_settings.hideFuture && Future(e)) continue;
+			if (!m_settings.autoLog && e.Auto()) continue;  // the auto log switched off: its entries are put away
 			if (searching) {
 				if (!Matches(e, m_search.text)) continue;
 			} else if ((m_tab == 1 && e.Auto()) || (m_tab == 2 && !e.Auto()) || (m_tab == 3 && !e.pinned)) {
@@ -409,7 +416,7 @@ namespace Notes
 			m_sel = m_vis.empty() ? -1 : 0;
 			for (int k = 0; k < int(m_vis.size()); ++k)
 				if (m_entries[std::size_t(m_vis[std::size_t(k)])].id == selId) m_sel = k;
-			if (m_sel < 0) m_bar = searching ? kBarNew : m_tab;
+			if (m_sel < 0) m_bar = searching ? kBarNew : TabPos(m_tab);
 		}
 		ScrollList();
 	}
@@ -466,12 +473,12 @@ namespace Notes
 			if (m_sel > 0) --m_sel;
 			else if (m_sel == 0) {
 				m_sel = -1;
-				m_bar = searching ? kBarNew : m_tab;
+				m_bar = searching ? kBarNew : TabPos(m_tab);
 			} else if (!onButtons) m_bar = kBarNew;
 			else return 1;
 			break;
 		case kDown:
-			if (onButtons && !searching) m_bar = m_tab;
+			if (onButtons && !searching) m_bar = TabPos(m_tab);
 			else if (m_sel < 0) {
 				if (m_vis.empty()) return 1;
 				m_sel = 0;
@@ -487,26 +494,29 @@ namespace Notes
 			if (onButtons) {
 				if (d < 0 && m_bar == kBarNew) {
 					if (searching) return 1;
-					m_bar = m_tab;
+					m_bar = TabPos(m_tab);
 				} else if (d > 0 && m_bar + 1 == kBarCount) return 1;
 				else m_bar += d;
 			} else if (m_sel < 0) {
-				if (d > 0 && m_bar + 1 == kBarNew) m_bar = kBarNew;
+				const auto tabs = Tabs();
+				if (d > 0 && m_bar + 1 >= int(tabs.size())) m_bar = kBarNew;
 				else if (d < 0 && m_bar == 0) return 1;
 				else {
 					m_bar += d;
-					m_tab = m_bar;
+					m_tab = tabs[std::size_t(m_bar)];
 					m_top = 0;
 					Rebuild();
 				}
 			} else if (!searching) {
-				m_tab = (m_tab + d + 4) % 4;
+				const auto tabs = Tabs();
+				const int  n = int(tabs.size());
+				m_tab = tabs[std::size_t((TabPos(m_tab) + d + n) % n)];
 				m_sel = 0;
 				m_top = 0;
 				Rebuild();
 				if (m_vis.empty()) {
 					m_sel = -1;
-					m_bar = m_tab;
+					m_bar = TabPos(m_tab);
 				}
 			}
 			break;
@@ -724,18 +734,17 @@ namespace Notes
 		switch (a_key) {
 		case kUp:
 			if (m_field == kFieldSave || m_field == kFieldDiscard) m_field = kFieldText;
-			else if (m_field > 0) --m_field;
+			else m_field = kFieldTitle;
 			break;
 		case kDown:
-			if (m_field < kFieldText) ++m_field;
+			if (m_field == kFieldTitle) m_field = kFieldText;
 			else if (m_field == kFieldText) m_field = kFieldSave;
 			break;
 		case kLeft:
 		case kRight: {
 			const int d = a_key == kLeft ? -1 : 1;
-			if (m_field == kFieldCat) {
-				m_edit.cat = (m_edit.cat + d + kCategoryCount) % kCategoryCount;
-				m_dirty = true;
+			if (m_field == kFieldTitle) {
+				ChangeCategory(d);  // the title row: the categories beside the title
 			} else if (m_field == kFieldSave || m_field == kFieldDiscard) {
 				m_field = m_field == kFieldSave ? kFieldDiscard : kFieldSave;
 			}
@@ -743,10 +752,7 @@ namespace Notes
 		}
 		case kEnter:
 			if (m_field == kFieldTitle || m_field == kFieldText) StartTyping(m_field);
-			else if (m_field == kFieldCat) {
-				m_edit.cat = (m_edit.cat + 1) % kCategoryCount;
-				m_dirty = true;
-			} else if (m_field == kFieldSave) {
+			else if (m_field == kFieldSave) {
 				SaveEdit();
 				return 1;
 			} else {
@@ -788,7 +794,7 @@ namespace Notes
 		m_typingField = a_field;
 		if (a_field == kFieldSearch) m_searching = true;
 		else m_field = a_field;
-		if (a_field != kFieldCat) {
+		{
 			Field* f = Typed_();
 			f->cursor = f->text.size();
 		}
@@ -841,27 +847,16 @@ namespace Notes
 				ChangeCategory(t.kind == Typed::kUp ? -1 : 1);
 				return;
 			}
-			if (m_typingField == kFieldCat) {
-				// the category stop between title and text (Tab)
-				switch (t.kind) {
-				case Typed::kLeft:
-				case Typed::kRight: ChangeCategory(t.kind == Typed::kLeft ? -1 : 1); break;
-				case Typed::kUp: StartTyping(kFieldTitle); break;
-				case Typed::kDown:
-				case Typed::kTab: StartTyping(kFieldText); break;
-				case Typed::kEnter:
-					if (t.ctrl) SaveEdit();
-					else StartTyping(kFieldText);
-					break;
-				case Typed::kEscape: StopTyping(); break;
-				default: break;  // no text here
-				}
+			if (m_typingField == kFieldTitle && !t.ctrl && (t.kind == Typed::kLeft || t.kind == Typed::kRight)) {
+				// the title row: Left / Right choose the category beside it (Ctrl+Left / Right move the cursor)
+				ChangeCategory(t.kind == Typed::kLeft ? -1 : 1);
 				return;
 			}
 		}
 		Field*     f = Typed_();
 		const bool search = m_typingField == kFieldSearch;
 		const bool text = m_typingField == kFieldText;
+		const bool title = m_typingField == kFieldTitle;
 		const std::string before = f->text;
 		switch (t.kind) {
 		case Typed::kChar:
@@ -877,8 +872,14 @@ namespace Notes
 			}
 			break;
 		case Typed::kDelete: f->Delete(); break;
-		case Typed::kLeft: t.ctrl ? f->WordLeft() : f->Left(); break;
-		case Typed::kRight: t.ctrl ? f->WordRight() : f->Right(); break;
+		case Typed::kLeft:
+			if (t.ctrl && !title) f->WordLeft();
+			else f->Left();
+			break;
+		case Typed::kRight:
+			if (t.ctrl && !title) f->WordRight();
+			else f->Right();
+			break;
 		case Typed::kHome:
 		case Typed::kEnd: {
 			if (t.ctrl || !text) {
@@ -925,7 +926,7 @@ namespace Notes
 			}
 			break;
 		case Typed::kTab:
-			if (!search) StartTyping(m_typingField == kFieldTitle ? kFieldCat : kFieldTitle);
+			if (!search) StartTyping(m_typingField == kFieldTitle ? kFieldText : kFieldTitle);
 			break;
 		case Typed::kEscape:
 			StopTyping();
@@ -1025,10 +1026,37 @@ namespace Notes
 
 	// ---- settings and quick notes ----
 
+	std::vector<int> App::SettingRows() const
+	{
+		std::vector<int> rows = { 0, 1, 8 };
+		if (m_settings.autoLog) rows.insert(rows.end(), { 2, 3, 4, 5 });
+		rows.insert(rows.end(), { 6, 7 });
+		return rows;
+	}
+
+	std::vector<int> App::Tabs() const
+	{
+		if (m_settings.autoLog) return { 0, 1, 2, 3 };
+		return { 1, 3 };  // without the auto log only notes are left: no "all", no "auto log"
+	}
+
+	int App::TabPos(int a_tab) const
+	{
+		const auto tabs = Tabs();
+		for (int i = 0; i < int(tabs.size()); ++i)
+			if (tabs[std::size_t(i)] == a_tab) return i;
+		return 0;
+	}
+
 	void App::ChangeSetting(int a_row, int a_dir)
 	{
 		Settings& s = m_settings;
 		switch (a_row) {
+		case 8:
+			s.autoLog = !s.autoLog;
+			Rebuild();
+			UpdateWidget();
+			break;
 		case 0: s.language = (s.language + a_dir + 3) % 3; break;
 		case 1: s.osk = (s.osk + a_dir + 3) % 3; break;
 		case 2: s.autoMission = !s.autoMission; break;
@@ -1051,12 +1079,15 @@ namespace Notes
 
 	int App::SettingsKey(int a_key)
 	{
+		const auto rows = SettingRows();
+		const int  n = int(rows.size());
+		m_settingsSel = std::clamp(m_settingsSel, 0, n - 1);
 		switch (a_key) {
-		case kUp: m_settingsSel = (m_settingsSel + kSettingRows - 1) % kSettingRows; break;
-		case kDown: m_settingsSel = (m_settingsSel + 1) % kSettingRows; break;
-		case kLeft: ChangeSetting(m_settingsSel, -1); break;
+		case kUp: m_settingsSel = (m_settingsSel + n - 1) % n; break;
+		case kDown: m_settingsSel = (m_settingsSel + 1) % n; break;
+		case kLeft: ChangeSetting(rows[std::size_t(m_settingsSel)], -1); break;
 		case kRight:
-		case kEnter: ChangeSetting(m_settingsSel, 1); break;
+		case kEnter: ChangeSetting(rows[std::size_t(m_settingsSel)], 1); break;
 		case kBack: Go(m_settingsBack); return 1;
 		default: return 0;
 		}
@@ -1096,9 +1127,9 @@ namespace Notes
 		case View::kNoCharacter: {
 			MessageScene s;
 			s.header = T("Logbuch", "Logbook");
-			s.title = T("Kein Charakter geladen", "No character loaded");
-			s.text = T("Das Logbuch gehört zu einem Charakter. Lade einen Spielstand, dann sind seine Einträge hier.",
-				"The logbook belongs to a character. Load a save and its entries are here.");
+			s.title = T("Kein Logbuch geöffnet", "No logbook open");
+			s.text = T("Das Logbuch gehört seinem Besitzer. Sobald jemand angemeldet ist, stehen hier die Einträge.",
+				"The logbook belongs to its owner. As soon as someone is signed in, the entries are here.");
 			s.prompts = { { back, T("Zurück", "Back") } };
 			draw = [s, w, h]() { return DrawMessage(s, w, h); };
 			break;
@@ -1106,16 +1137,21 @@ namespace Notes
 		case View::kList: {
 			ListScene s;
 			s.header = T("Logbuch", "Logbook");
-			s.count = std::to_string(m_entries.size()) + T(" Einträge", " entries");
+			int count = 0;
+			for (const auto& e : m_entries) count += m_settings.autoLog || !e.Auto() ? 1 : 0;
+			s.count = std::to_string(count) + (count == 1 ? T(" Eintrag", " entry") : T(" Einträge", " entries"));
 			if (!m_charName.empty()) s.count += "  \xC2\xB7  " + m_charName;
-			s.tabs = { T("Alle", "All"), T("Notizen", "Notes"), T("Auto-Log", "Auto log"), T("Angeheftet", "Pinned") };
-			s.tab = m_tab;
+			const std::string tabNames[] = { T("Alle", "All"), T("Notizen", "Notes"), T("Auto-Log", "Auto log"), T("Angeheftet", "Pinned") };
+			for (int t : Tabs()) {
+				s.tabs.push_back(tabNames[t]);
+				s.tabIcons.push_back(t == 3 ? 0xE735 : 0);  // Pinned: a star
+			}
+			s.tab = TabPos(m_tab);
 			s.search = m_search.text;
 			s.searchTyping = m_typing && m_typingField == kFieldSearch;
 			s.searchCursor = m_search.cursor;
 			s.buttons = { T("+ Neuer Eintrag", "+ New entry"), T("Suchen", "Search"), T("Einstellungen", "Settings") };
 			s.buttonIcons = { 0, 0xE721, 0xE713 };  // Search, Settings (Segoe Fluent Icons)
-			s.tabIcons = { 0, 0, 0, 0xE735 };  // Pinned: a star
 			s.bar = m_sel < 0 ? m_bar : -1;
 			s.top = m_top;
 			int64_t day = -1;
@@ -1152,13 +1188,13 @@ namespace Notes
 				if (!where.empty()) s.previewMeta += "  \xC2\xB7  " + where;
 				s.previewMeta += "  \xC2\xB7  " + FormatDate(e.date, de);
 				s.previewText = e.text;
-				if (Future(e)) s.previewText = T("Geschrieben nach dem geladenen Spielstand.\n", "Written after the loaded save.\n") + s.previewText;
+				if (Future(e)) s.previewText = T("Datiert nach dem heutigen Tag.\n", "Dated after today.\n") + s.previewText;
 				s.previewColor = BadgeFor(e.cat, e.source, de).color;
 			} else {
-				static const char* const hintDe[] = { "Titel, Kategorie und Text. Ort und Datum im Spiel kommen von selbst dazu.",
+				static const char* const hintDe[] = { "Titel, Kategorie und Text. Ort und Datum werden automatisch eingetragen.",
 					"In Titeln, Texten und Orten.",
 					"Sprache, Bildschirmtastatur, Auto-Log." };
-				static const char* const hintEn[] = { "Title, category and text. The place and the game's date are added for you.",
+				static const char* const hintEn[] = { "Title, category and text. Place and date are filled in automatically.",
 					"In titles, texts and places.", "Language, on-screen keyboard, auto log." };
 				if (m_bar >= kBarNew) {
 					const int b = m_bar - kBarNew;
@@ -1169,12 +1205,12 @@ namespace Notes
 						"Nur die automatischen Einträge: Missionen, Orte, Stufen, Fotos.", "Nur angeheftete Einträge." };
 					static const char* const tabEn[] = { "All entries, newest first.", "Only your own notes.",
 						"Only the automatic entries: missions, places, levels, photos.", "Only pinned entries." };
-					s.previewTitle = s.tabs[std::size_t(m_tab)] + "  \xC2\xB7  " + std::to_string(m_vis.size());
+					s.previewTitle = tabNames[m_tab] + "  \xC2\xB7  " + std::to_string(m_vis.size());
 					s.previewText = de ? tabDe[m_tab] : tabEn[m_tab];
 				}
 			}
 			s.empty = !m_search.text.empty() ? T("Nichts gefunden.", "Nothing found.")
-			          : m_tab == 0           ? T("Noch keine Einträge. Mit \xE2\x86\x91 zu „Neuer Eintrag“.", "No entries yet. Press \xE2\x86\x91 for \"New entry\".")
+			          : m_tab == 0 || (m_tab == 1 && !m_settings.autoLog) ? T("Noch keine Einträge. Mit \xE2\x86\x91 zu „Neuer Eintrag“.", "No entries yet. Press \xE2\x86\x91 for \"New entry\".")
 			                                 : T("Hier ist noch nichts.", "Nothing here yet.");
 			if (s.searchTyping) {
 				s.prompts = { { "Enter", T("Fertig", "Done") }, { back, T("Löschen", "Delete") } };
@@ -1225,7 +1261,7 @@ namespace Notes
 			s.actions = { T("Bearbeiten", "Edit"), e->pinned ? T("Losheften", "Unpin") : T("Anheften", "Pin"), T("Löschen", "Delete") };
 			s.action = m_action;
 			s.color = BadgeFor(e->cat, e->source, de).color;
-			if (Future(*e)) s.note = T("Geschrieben nach dem geladenen Spielstand", "Written after the loaded save");
+			if (Future(*e)) s.note = T("Datiert nach dem heutigen Tag", "Dated after today");
 			{
 				const ReadMetrics rm = ReadLayout(w, h);
 				const Canvas      measure(1, 1);
@@ -1252,7 +1288,7 @@ namespace Notes
 			s.buttons = { T("Speichern", "Save"), T("Verwerfen", "Discard") };
 			s.typing = m_typing;
 			s.osk = m_typing && m_osk;
-			s.cursor = m_typing && m_typingField != kFieldCat ? Typed_()->cursor : 0;
+			s.cursor = m_typing ? Typed_()->cursor : 0;
 			s.keyboard = m_kbd;
 			s.spaceLabel = T("Leertaste", "Space");
 			s.doneLabel = T("Fertig", "Done");
@@ -1264,22 +1300,23 @@ namespace Notes
 				s.prompts = { { "\xE2\x86\x90\xE2\x86\x91\xE2\x86\x93\xE2\x86\x92", T("Taste", "Key") }, { "A", T("Tippen", "Type") }, { "X", T("Löschen", "Delete") },
 					{ "Y", T("Groß", "Shift") }, { "LB RB", T("Kategorie", "Category") }, { "B", T("Fertig", "Done") } };
 			} else if (m_typing) {
-				s.status = m_captureOk ? T("Schreibmodus: Die Tastatur gehört der App. Laufen, Handy-Tasten und Spiel-Menüs sind aus.",
-											 "Write mode: the keyboard belongs to the app. Walking, phone keys and game menus are off.")
-				                       : T("Schreibmodus: Die Handy-Tasten ließen sich nicht abschalten. Rücktaste nicht lange halten.",
-											 "Write mode: the phone's keys could not be switched off. Do not hold Backspace.");
+				s.status = m_captureOk ? T("Schreibmodus: Die Tastatur schreibt ins Logbuch. Andere Eingaben ruhen, bis du fertig bist.",
+											 "Write mode: the keyboard types into the logbook. Other input rests until you are done.")
+				                       : T("Schreibmodus: Die Gerätetasten bleiben aktiv. Rücktaste nicht lange halten.",
+											 "Write mode: the device keys stay active. Do not hold Backspace.");
 				s.statusWarn = !m_captureOk;
-				if (m_typingField == kFieldCat)
-					s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Kategorie", "Category") }, { "Enter", T("Weiter", "Next") }, { "Tab", T("Feld", "Field") },
+				if (m_typingField == kFieldTitle)
+					s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Kategorie", "Category") }, { "Enter", T("Weiter", "Next") },
 						{ "Esc", T("Fertig", "Done") }, { ctrlEnter, T("Speichern", "Save") } };
 				else
-					s.prompts = { { "Enter", m_typingField == kFieldText ? T("Absatz", "Paragraph") : T("Weiter", "Next") }, { "Tab", T("Feld", "Field") },
-						{ "Esc", T("Fertig", "Done") }, { ctrlEnter, T("Speichern", "Save") } };
-				s.promptsLeft = T("Strg+\xE2\x86\x91\xE2\x86\x93 Kategorie", "Ctrl+\xE2\x86\x91\xE2\x86\x93 category");
+					s.prompts = { { "Enter", T("Absatz", "Paragraph") }, { "Tab", T("Titel", "Title") }, { "Esc", T("Fertig", "Done") },
+						{ ctrlEnter, T("Speichern", "Save") } };
+				s.promptsLeft = m_captureOk ? T("Rücktaste halten löscht weiter", "Hold Backspace to keep deleting") : "";
 			} else {
 				s.status = T("Enter auf Titel oder Text: schreiben", "Enter on title or text: write");
-				if (m_field == kFieldCat)
-					s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Feld", "Field") }, { "\xE2\x86\x90\xE2\x86\x92", T("Kategorie", "Category") }, { back, T("Zurück", "Back") } };
+				if (m_field == kFieldTitle)
+					s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Feld", "Field") }, { "\xE2\x86\x90\xE2\x86\x92", T("Kategorie", "Category") },
+						{ "Enter", T("Schreiben", "Write") }, { back, T("Zurück", "Back") } };
 				else
 					s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Feld", "Field") }, { "Enter", m_field <= kFieldText ? T("Schreiben", "Write") : "OK" },
 						{ back, T("Zurück", "Back") } };
@@ -1295,18 +1332,20 @@ namespace Notes
 			const char* const langEn[] = { "Automatic", "Deutsch", "English" };
 			const char* const oskDe[] = { "Mit Controller", "Immer", "Nie" };
 			const char* const oskEn[] = { "With controller", "Always", "Never" };
-			s.rows = {
+			const std::pair<std::string, std::string> all[] = {
 				{ T("Sprache", "Language"), de ? langDe[m_settings.language] : langEn[m_settings.language] },
 				{ T("Bildschirmtastatur", "On-screen keyboard"), de ? oskDe[m_settings.osk] : oskEn[m_settings.osk] },
-				{ T("Auto-Log: Missionen", "Auto log: missions"), m_settings.autoMission ? on : off },
-				{ T("Auto-Log: Orte", "Auto log: places"), m_settings.autoPlace ? on : off },
-				{ T("Auto-Log: Stufenaufstiege", "Auto log: level ups"), m_settings.autoLevel ? on : off },
-				{ T("Auto-Log: Fotos", "Auto log: photos"), m_settings.autoPhoto ? on : off },
-				{ T("Einträge nach dem Spielstand", "Entries after the save"), m_settings.hideFuture ? T("Ausblenden", "Hide") : T("Grau zeigen", "Show grey") },
+				{ "    " + T("Missionen", "Missions"), m_settings.autoMission ? on : off },
+				{ "    " + T("Orte", "Places"), m_settings.autoPlace ? on : off },
+				{ "    " + T("Stufenaufstiege", "Level ups"), m_settings.autoLevel ? on : off },
+				{ "    " + T("Fotos", "Photos"), m_settings.autoPhoto ? on : off },
+				{ T("Einträge mit späterem Datum", "Entries dated later"), m_settings.hideFuture ? T("Ausblenden", "Hide") : T("Grau zeigen", "Show grey") },
 				{ T("Letzte Notiz auf dem Startbildschirm", "Last note on the home screen"), m_settings.widget ? on : off },
+				{ T("Auto-Log", "Auto log"), m_settings.autoLog ? on : off },
 			};
-			s.sel = m_settingsSel;
-			s.note = std::string("StarPhone Notes ") + kVersion + T("  \xC2\xB7  Einträge gelten pro Charakter", "  \xC2\xB7  Entries belong to the character");
+			for (int r : SettingRows()) s.rows.push_back(all[r]);
+			s.sel = std::clamp(m_settingsSel, 0, int(s.rows.size()) - 1);
+			s.note = std::string("StarPhone Notes ") + kVersion + T("  \xC2\xB7  Jedes Logbuch gehört seinem Besitzer", "  \xC2\xB7  Each logbook belongs to its owner");
 			s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") }, { "\xE2\x86\x90\xE2\x86\x92", T("Ändern", "Change") }, { back, T("Zurück", "Back") } };
 			draw = [s, w, h]() { return DrawSettings(s, w, h); };
 			break;

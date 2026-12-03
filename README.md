@@ -23,14 +23,14 @@ installiere die ZIP mit MO2 / Vortex als Mod. Danach liegt `Data\SFSE\Plugins\St
 
 | Ansicht | Tasten |
 |---|---|
-| Übersicht | Links die Einträge nach Datum, rechts die Vorschau. ←→ wechselt den Filter (Alle / Notizen / Auto-Log / ★ Angeheftet), ↑↓ wählt, Enter öffnet. ↑ über dem ersten Eintrag führt zu den Filter-Reitern, noch einmal ↑ zu den Knöpfen *+ Neuer Eintrag*, Suchen (Lupe) und Einstellungen (Zahnrad); ←→ wählt, ↓ geht zurück |
+| Übersicht | Links die Einträge nach Datum, rechts die Vorschau. ←→ wechselt den Filter (Alle / Notizen / Auto-Log / ★ Angeheftet; ist das Auto-Log aus, nur Notizen / ★), ↑↓ wählt, Enter öffnet. ↑ über dem ersten Eintrag führt zu den Filter-Reitern, noch einmal ↑ zu den Knöpfen *+ Neuer Eintrag*, Suchen (Lupe) und Einstellungen (Zahnrad); ←→ wählt, ↓ geht zurück |
 | Eintrag | Die Aktionen (*Bearbeiten*, *Anheften*, *Löschen*) sind sofort aktiv: ↑↓ wählt, Enter führt aus. ←→ blättert in langen Texten seitenweise, danach (und bei kurzen Texten) zum vorigen / nächsten Eintrag |
-| Editor | ↑↓ wählt Titel, Kategorie, Text, *Speichern*, *Verwerfen*. ←→ ändert die Kategorie. Enter auf Titel oder Text startet den **Schreibmodus** |
-| Schreibmodus (PC) | Tippen wie gewohnt. Enter = neuer Absatz (im Titel: weiter zum Text), Tab = Feld wechseln (Titel → Kategorie → Text; auf der Kategorie ändert ←→ sie), **Strg+↑↓** wechselt die Kategorie aus jedem Feld, Pfeile / Pos1 / Ende / Entf, Strg+← → wortweise, Strg+Rücktaste löscht ein Wort, **Esc** beendet den Schreibmodus, **Strg+Enter** speichert |
+| Editor | ↑↓ wählt die Titelzeile, den Text, *Speichern*, *Verwerfen*. In der Titelzeile ändert ←→ die Kategorie daneben. Enter auf Titel oder Text startet den **Schreibmodus** |
+| Schreibmodus (PC) | Tippen wie gewohnt. Enter = neuer Absatz (im Titel: weiter zum Text), Tab = Titel ↔ Text. **Im Titel wählt ←→ die Kategorie** (Strg+←→ bewegt dort den Cursor), im Text bewegen die Pfeile den Cursor wie gewohnt. Pos1 / Ende / Entf, im Text Strg+← → wortweise, Strg+Rücktaste löscht ein Wort, **Esc** beendet den Schreibmodus, **Strg+Enter** speichert |
 | Schreibmodus (Controller) | Eigene Bildschirmtastatur: Steuerkreuz wählt, A tippt, X löscht, Y schaltet groß, **LB / RB** wechselt die Kategorie, B beendet. *?123* für Zeichen |
 
-**Schreibmodus:** Solange er läuft, gehört die Tastatur der App. Die Spielsteuerung ist aus (Laufen, Umschauen,
-Springen, Kampf, Menüs, Konsole, Scanner …), und das Handy selbst reagiert auf keine Taste, auch nicht auf eine
+**Schreibmodus:** Solange er läuft, gehört die Tastatur der App. Die Spielsteuerung ist aus (Laufen,
+Springen, Kampf, Menüs, Konsole, Scanner …); nur das Umschauen mit der Maus bleibt an. Das Handy selbst reagiert auf keine Taste, auch nicht auf eine
 gehaltene Rücktaste. Dafür ersetzt die App beim ersten Schreibmodus die Tastenabfrage von `PhoneTest.dll`
 (`GetAsyncKeyState`) durch eine eigene, die im Schreibmodus „nicht gedrückt“ meldet und sonst durchreicht. Klappt das
 nicht (etwa nach einem Update der Mod), steht im Editor ein gelber Hinweis, und man sollte die Rücktaste nicht lange
@@ -48,8 +48,9 @@ während des Schreibens weggesteckt, bleibt der Text als Entwurf erhalten.
 **Datum:** das Datum im Spiel (Kalender des Spiels), z. B. „14. Juli 2330, 21:40“.
 
 **Einstellungen** (in der App oder unter *Einstellungen > App-Einstellungen* des Handys): Sprache (Automatisch /
-Deutsch / English), Bildschirmtastatur, Auto-Log für Missionen / Orte / Stufen / Fotos, Einträge nach dem
-Spielstand (grau zeigen / ausblenden), letzte Notiz auf dem Startbildschirm.
+Deutsch / English), Bildschirmtastatur, Auto-Log (ganz aus: keine automatischen Einträge,
+vorhandene und ihre Filter werden ausgeblendet; sonst einzeln für Missionen / Orte / Stufen / Fotos), Einträge mit
+späterem Datum als dem aktuellen Spieldatum (grau zeigen / ausblenden), letzte Notiz auf dem Startbildschirm.
 
 ## Grenzen
 

@@ -311,12 +311,17 @@ namespace
 		CHECK(app.CurrentView() == App::View::kEdit && app.Typing() && !app.OnScreenKeyboard() && h.capture);
 		CHECK(h.timers["tick"] > 0);
 		h.Type("Händler in Neon hat Aldumit");
-		h.Special(Typed::kTab);  // title -> category
+		h.Special(Typed::kRight);  // in the title: the category beside it
 		h.Special(Typed::kRight);
-		h.Type("x");  // nothing to type into here
+		h.Special(Typed::kLeft);
 		Tick(app);
 		CHECK(app.EditCategory() == 1 && app.Typing() && app.EditTitle() == "Händler in Neon hat Aldumit");
-		h.Special(Typed::kUp, true);  // Ctrl+Up: back to "note"
+		h.Special(Typed::kLeft, true);  // Ctrl+Left: the cursor
+		h.Type("X");
+		h.Special(Typed::kBackspace);
+		Tick(app);
+		CHECK(app.EditTitle() == "Händler in Neon hat Aldumit");
+		h.Special(Typed::kLeft);
 		Tick(app);
 		CHECK(app.EditCategory() == 0);
 		h.Special(Typed::kTab);  // -> text
@@ -456,7 +461,7 @@ namespace
 		Save(h, "notes_future.png");
 		app.OnEvent({ kOpen, "settings", 0, 0, "" });
 		CHECK(app.CurrentView() == App::View::kSettings);
-		for (int i = 0; i < 6; ++i) Key(app, kDown);
+		for (int i = 0; i < 7; ++i) Key(app, kDown);
 		Key(app, kRight);
 		CHECK(app.CurrentSettings().hideFuture);
 		Save(h, "notes_settings.png");
@@ -466,7 +471,7 @@ namespace
 		// English
 		Button(app, 2);
 		CHECK(app.CurrentView() == App::View::kSettings);
-		for (int i = 0; i < 8; ++i) Key(app, kUp);
+		for (int i = 0; i < 9; ++i) Key(app, kUp);  // nine rows: once around
 		Key(app, kRight);  // auto -> German
 		Key(app, kRight);  // -> English
 		CHECK(app.CurrentSettings().language == 2);
@@ -502,6 +507,35 @@ namespace
 			Key(app, kBack);
 		}
 		(void)id;
+
+		// the auto log switched off: its entries and tabs are put away
+		{
+			int notes = 0;
+			for (const auto& e : app.Entries()) notes += e.Auto() ? 0 : 1;
+			app.OnEvent({ kOpen, "settings", 0, 0, "" });
+			Key(app, kDown);  // still on the language row from before
+			Key(app, kDown);
+			Key(app, kRight);  // the third row: auto log
+			CHECK(!app.CurrentSettings().autoLog);
+			Save(h, "notes_settings_noauto.png");
+			Key(app, kBack);
+			CHECK(app.VisibleCount() == notes);
+			for (int i = 0; i < 20 && app.ListSelection() >= 0; ++i) Key(app, kUp);
+			CHECK(app.ListBar() == 0);  // "notes", the first tab now
+			Key(app, kRight);           // pinned
+			Key(app, kRight);           // the buttons
+			CHECK(app.ListBar() == 4);
+			Key(app, kDown);
+			Key(app, kDown);
+			Save(h, "notes_list_noauto.png");
+			const size_t before = app.Entries().size();
+			app.OnEvent({ kTopic, "level_up", 0, 0, R"({"level":25})" });
+			CHECK(app.Entries().size() == before);
+			app.OnEvent({ kOpen, "settings", 0, 0, "" });
+			Key(app, kRight);  // still on the auto log row
+			CHECK(app.CurrentSettings().autoLog);
+			Key(app, kBack);
+		}
 
 		// upright screen
 		h.w = 756, h.h = 1230;

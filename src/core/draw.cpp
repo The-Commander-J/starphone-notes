@@ -242,7 +242,7 @@ namespace Notes
 			const int n = int(v.tabs.size()), iconW = int(64 * s);
 			int       icons = 0;
 			for (int i = 0; i < n; ++i) icons += i < int(v.tabIcons.size()) && v.tabIcons[std::size_t(i)] ? 1 : 0;
-			const int textW = (listW - g.pad - icons * iconW) / std::max(1, n - icons);
+			const int textW = std::min((listW - g.pad - icons * iconW) / std::max(1, n - icons), (listW - g.pad - iconW) / 3);
 			int       x = g.pad;
 			for (int i = 0; i < n; ++i) {
 				const uint32_t icon = i < int(v.tabIcons.size()) ? v.tabIcons[std::size_t(i)] : 0;
@@ -526,7 +526,7 @@ namespace Notes
 				const int  w = c.TextWidth(v.cats[std::size_t(i)], 18.0f * s) + int(22 * s);
 				const bool on = i == v.cat;
 				if (on) c.Fill(x, cy + int(24 * s), w, fh, kSelBg);
-				c.Frame(x, cy + int(24 * s), w, fh, on ? (v.field == 1 ? std::max(3, int(4 * s)) : 2) : 1, on ? kInk : kLine);
+				c.Frame(x, cy + int(24 * s), w, fh, on ? (v.field == 0 ? std::max(3, int(4 * s)) : 2) : 1, on ? kInk : kLine);
 				c.Text(x + int(11 * s), cy + int(36 * s), v.cats[std::size_t(i)], 18.0f * s, on ? kInk : kDim);
 				x += w + int(8 * s);
 			}

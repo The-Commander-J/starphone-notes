@@ -21,7 +21,7 @@
 namespace Notes
 {
 	inline constexpr const char* kAppId = "commanderj.notes";
-	inline constexpr const char* kVersion = "0.1.2";
+	inline constexpr const char* kVersion = "0.1.3";
 	inline constexpr int         kMaxEntries = 950;  // the phone keeps at most 1000 values per app and character
 
 	// the phone's event numbers and keys (StarPhoneAPI.h)
@@ -84,6 +84,7 @@ namespace Notes
 	{
 		int  language = 0;  // 0 automatic, 1 German, 2 English
 		int  osk = 0;       // on-screen keyboard: 0 with the controller, 1 always, 2 never
+		bool autoLog = true;  // off: no automatic entries, and those there are put away
 		bool autoMission = true, autoPlace = true, autoLevel = true, autoPhoto = false;
 		bool hideFuture = false;  // entries written after the loaded save: hidden (else grey)
 		bool widget = true;
@@ -153,6 +154,9 @@ namespace Notes
 		void SaveDraft();
 		bool LoadDraft();
 		void ChangeSetting(int a_row, int a_dir);
+		std::vector<int> SettingRows() const;  // the settings shown (ids for ChangeSetting)
+		std::vector<int> Tabs() const;         // the filter tabs shown (0 all, 1 notes, 2 auto log, 3 pinned)
+		int              TabPos(int a_tab) const;
 
 		// write mode
 		Field* Typed_();  // the field being typed in

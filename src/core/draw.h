@@ -73,7 +73,7 @@ namespace Notes
 		std::string              title, text;
 		std::vector<std::string> cats;
 		int                      cat = 0;
-		int                      field = 0;  // 0 title, 1 category, 2 text, 3 save, 4 discard
+		int                      field = 0;  // 0 title (and the categories beside it), 2 text, 3 save, 4 discard
 		std::vector<std::string> buttons;    // save, discard
 		bool                     typing = false;
 		std::size_t              cursor = 0;  // in the typed field

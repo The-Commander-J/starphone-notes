@@ -1,9 +1,15 @@
 StarPhone Notes: Logbuch / Notizbuch für StarPhone Pro Max.
 
+Neu in 0.1.3:
+- Auto-Log ganz abschaltbar: dann keine automatischen Einträge, und die Filter „Alle“ und „Auto-Log“ verschwinden
+- Editor: In der Titelzeile wählt ←→ die Kategorie direkt (ohne Strg); im Text bewegen die Pfeile den Cursor
+- Umschauen mit der Maus bleibt beim Schreiben an
+- Texte in der App ohne Spiel-Begriffe (z. B. „Datiert nach dem heutigen Tag“ statt „nach dem Spielstand“)
+
 Neu in 0.1.2:
 - Filter „Angeheftet“ als Stern; Liste schmaler, Vorschau breiter
 - Infozeile der Vorschau (Kategorie · Ort · Datum) immer vollständig, bei Bedarf zweizeilig
-- Kategorie beim Schreiben jederzeit wählbar: PC mit Tab (Kategorie-Feld) oder Strg+↑↓, Controller mit LB / RB
+- Kategorie beim Schreiben jederzeit wählbar (Controller mit LB / RB)
 - Schnellnotiz entfernt
 
 Neu in 0.1.1:

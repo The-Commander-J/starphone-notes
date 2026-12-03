@@ -54,8 +54,8 @@ namespace
 		}
 		using UF = RE::USER_EVENT_FLAG;
 		using OF = RE::OTHER_EVENT_FLAG;
-		// everything a key could do in the game: walking, looking, fighting, menus, the console, the scanner ...
-		const auto user = UF::Walking | UF::Looking | UF::Activation | UF::TabMenuMaybe | UF::Console | UF::POVSwitch | UF::Fighting |
+		// everything a key could do in the game: walking, fighting, menus, the console, the scanner ... (looking around stays on)
+		const auto user = UF::Walking | UF::Activation | UF::TabMenuMaybe | UF::Console | UF::POVSwitch | UF::Fighting |
 		                  UF::Sneaking | UF::Menu | UF::WheelZoom | UF::Jumping;
 		const auto other = OF::Journal | OF::Activate | OF::FastTravel | OF::CamSwitch | OF::VATS | OF::Favorites | OF::PipboyLight |
 		                   OF::ZKey | OF::Running | OF::Sprinting | OF::HandScanner | OF::Takeoff | OF::Inventory | OF::GravJump |
