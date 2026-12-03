@@ -21,7 +21,7 @@
 namespace Notes
 {
 	inline constexpr const char* kAppId = "commanderj.notes";
-	inline constexpr const char* kVersion = "0.1.1";
+	inline constexpr const char* kVersion = "0.1.2";
 	inline constexpr int         kMaxEntries = 950;  // the phone keeps at most 1000 values per app and character
 
 	// the phone's event numbers and keys (StarPhoneAPI.h)
@@ -29,7 +29,7 @@ namespace Notes
 	enum KeyCode { kUp = 1, kDown = 2, kLeft = 3, kRight = 4, kEnter = 5, kBack = 6 };
 	enum Scope { kGlobal = 0, kCharacter = 1 };
 	// controller buttons (XInput masks)
-	enum PadButton : uint32_t { kPadA = 0x1000, kPadB = 0x2000, kPadX = 0x4000, kPadY = 0x8000 };
+	enum PadButton : uint32_t { kPadLB = 0x100, kPadRB = 0x200, kPadA = 0x1000, kPadB = 0x2000, kPadX = 0x4000, kPadY = 0x8000 };
 
 	struct Event
 	{
@@ -105,7 +105,7 @@ namespace Notes
 		// the game began loading a save: leave write mode
 		void OnGameLoad();
 
-		enum class View { kList, kRead, kEdit, kSettings, kQuick, kNoCharacter };
+		enum class View { kList, kRead, kEdit, kSettings, kNoCharacter };
 		View                      CurrentView() const { return m_view; }
 		const std::vector<Entry>& Entries() const { return m_entries; }
 		bool                      Typing() const { return m_typing; }
@@ -113,6 +113,7 @@ namespace Notes
 		const Settings&           CurrentSettings() const { return m_settings; }
 		const std::string&        EditTitle() const { return m_title.text; }
 		const std::string&        EditText() const { return m_text.text; }
+		int                       EditCategory() const { return m_edit.cat; }
 		int64_t                   ReadId() const { return m_readId; }
 		int                       VisibleCount() const { return int(m_vis.size()); }
 		int                       ListSelection() const { return m_sel; }  // -1: the top bar
@@ -144,7 +145,6 @@ namespace Notes
 		int  ReadKey(int a_key);
 		int  EditKey(int a_key);
 		int  SettingsKey(int a_key);
-		int  QuickKey(int a_key);
 		void ScrollList();
 		void OpenEntry(int64_t a_id);
 		void StartEdit(const Entry& a_e, bool a_new, int a_field);
@@ -158,6 +158,7 @@ namespace Notes
 		Field* Typed_();  // the field being typed in
 		void   StartTyping(int a_field);  // 0 title, 2 text, 9 search
 		void   StopTyping();
+		void   ChangeCategory(int a_dir);
 		void   OnTyped(const Typed& a_t);
 		void   OnOskKey(int a_key);
 		void   OnTick();
@@ -191,9 +192,9 @@ namespace Notes
 		bool     m_typing = false, m_osk = false, m_captureOk = false;
 		int      m_typingField = 2;
 		Keyboard m_kbd;
-		uint32_t m_padPrev = 0;
+		uint32_t m_padPrev = 0, m_shoulderPrev = 0;
 
-		int m_settingsSel = 0, m_quickSel = 0;
+		int m_settingsSel = 0;
 		View m_settingsBack = View::kList;
 
 		// drawing: the newest scene waits for the worker

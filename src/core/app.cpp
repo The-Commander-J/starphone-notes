@@ -13,23 +13,9 @@ namespace Notes
 {
 	namespace
 	{
-		constexpr int kBarNew = 4, kBarQuick = 5, kBarSearch = 6, kBarSettings = 7, kBarCount = 8;  // 0..3: the tabs
+		constexpr int kBarNew = 4, kBarSearch = 5, kBarSettings = 6, kBarCount = 7;  // 0..3: the tabs
 		constexpr int kFieldTitle = 0, kFieldCat = 1, kFieldText = 2, kFieldSave = 3, kFieldDiscard = 4, kFieldSearch = 9;
 		constexpr int kSettingRows = 8;
-
-		struct Template
-		{
-			const char *de, *en;
-			int         cat;
-		};
-		constexpr Template kTemplates[] = {
-			{ "Freie Notiz", "Blank note", kNote },
-			{ "Händler", "Vendor", kTrade },
-			{ "Ressourcen", "Resources", kPlace },
-			{ "Später zurückkommen", "Come back later", kTodo },
-			{ "Hinweis zur Mission", "Mission hint", kMission },
-			{ "Crew", "Crew", kCrew },
-		};
 
 		std::string FirstLine(const std::string& a_text, std::size_t a_max)
 		{
@@ -367,7 +353,6 @@ namespace Notes
 			case View::kRead: used = ReadKey(ev.key); break;
 			case View::kEdit: used = EditKey(ev.key); break;
 			case View::kSettings: used = SettingsKey(ev.key); break;
-			case View::kQuick: used = QuickKey(ev.key); break;
 			case View::kNoCharacter: used = 0; break;
 			}
 			return used;
@@ -539,11 +524,6 @@ namespace Notes
 			}
 			if (m_bar == kBarNew) {
 				StartEdit(NewEntry(), true, kFieldTitle);
-				return 1;
-			}
-			if (m_bar == kBarQuick) {
-				m_quickSel = 0;
-				Go(View::kQuick);
 				return 1;
 			}
 			if (m_bar == kBarSearch) {
@@ -797,17 +777,26 @@ namespace Notes
 		return m_typingField == kFieldTitle ? &m_title : &m_text;
 	}
 
+	void App::ChangeCategory(int a_dir)
+	{
+		m_edit.cat = (m_edit.cat + a_dir + kCategoryCount) % kCategoryCount;
+		m_dirty = true;
+	}
+
 	void App::StartTyping(int a_field)
 	{
 		m_typingField = a_field;
 		if (a_field == kFieldSearch) m_searching = true;
 		else m_field = a_field;
-		Field* f = Typed_();
-		f->cursor = f->text.size();
+		if (a_field != kFieldCat) {
+			Field* f = Typed_();
+			f->cursor = f->text.size();
+		}
 		if (!m_typing) {
 			const uint32_t pad = m_host.PadButtons();
 			m_osk = m_settings.osk == 1 || (m_settings.osk == 0 && pad != 0);
 			m_padPrev = pad;
+			m_shoulderPrev = pad;
 			m_captureOk = m_host.Capture(true);
 			m_host.TakeTyped();  // keys already on their way belong to what came before
 			m_host.SetTimer("tick", 30, true);
@@ -846,6 +835,30 @@ namespace Notes
 
 	void App::OnTyped(const Typed& t)
 	{
+		if (m_typingField != kFieldSearch) {
+			// Ctrl+Up / Ctrl+Down: the category, from any field
+			if (t.ctrl && (t.kind == Typed::kUp || t.kind == Typed::kDown)) {
+				ChangeCategory(t.kind == Typed::kUp ? -1 : 1);
+				return;
+			}
+			if (m_typingField == kFieldCat) {
+				// the category stop between title and text (Tab)
+				switch (t.kind) {
+				case Typed::kLeft:
+				case Typed::kRight: ChangeCategory(t.kind == Typed::kLeft ? -1 : 1); break;
+				case Typed::kUp: StartTyping(kFieldTitle); break;
+				case Typed::kDown:
+				case Typed::kTab: StartTyping(kFieldText); break;
+				case Typed::kEnter:
+					if (t.ctrl) SaveEdit();
+					else StartTyping(kFieldText);
+					break;
+				case Typed::kEscape: StopTyping(); break;
+				default: break;  // no text here
+				}
+				return;
+			}
+		}
 		Field*     f = Typed_();
 		const bool search = m_typingField == kFieldSearch;
 		const bool text = m_typingField == kFieldText;
@@ -912,7 +925,7 @@ namespace Notes
 			}
 			break;
 		case Typed::kTab:
-			if (!search) StartTyping(m_typingField == kFieldTitle ? kFieldText : kFieldTitle);
+			if (!search) StartTyping(m_typingField == kFieldTitle ? kFieldCat : kFieldTitle);
 			break;
 		case Typed::kEscape:
 			StopTyping();
@@ -997,6 +1010,16 @@ namespace Notes
 				changed = true;
 			}
 		}
+		if (m_typing && m_typingField != kFieldSearch) {
+			// LB / RB: the category, with the controller at any time while writing
+			const uint32_t pad = m_host.PadButtons();
+			const uint32_t down = pad & ~m_shoulderPrev;
+			m_shoulderPrev = pad;
+			if (down & (kPadLB | kPadRB)) {
+				ChangeCategory(down & kPadLB ? -1 : 1);
+				changed = true;
+			}
+		}
 		if (changed) Show();
 	}
 
@@ -1035,27 +1058,6 @@ namespace Notes
 		case kRight:
 		case kEnter: ChangeSetting(m_settingsSel, 1); break;
 		case kBack: Go(m_settingsBack); return 1;
-		default: return 0;
-		}
-		Show();
-		return 1;
-	}
-
-	int App::QuickKey(int a_key)
-	{
-		const int n = int(std::size(kTemplates));
-		switch (a_key) {
-		case kUp: m_quickSel = (m_quickSel + n - 1) % n; break;
-		case kDown: m_quickSel = (m_quickSel + 1) % n; break;
-		case kEnter: {
-			const Template& t = kTemplates[m_quickSel];
-			Entry           e = NewEntry();
-			e.cat = t.cat;
-			e.title = m_quickSel == 0 ? "" : T(t.de, t.en);
-			StartEdit(e, true, kFieldText);
-			return 1;
-		}
-		case kBack: Go(View::kList); return 1;
 		default: return 0;
 		}
 		Show();
@@ -1111,8 +1113,9 @@ namespace Notes
 			s.search = m_search.text;
 			s.searchTyping = m_typing && m_typingField == kFieldSearch;
 			s.searchCursor = m_search.cursor;
-			s.buttons = { T("+ Neu", "+ New"), T("Schnellnotiz", "Quick note"), T("Suchen", "Search"), T("Einstellungen", "Settings") };
-			s.buttonIcons = { 0, 0, 0xE721, 0xE713 };  // Search, Settings (Segoe Fluent Icons)
+			s.buttons = { T("+ Neuer Eintrag", "+ New entry"), T("Suchen", "Search"), T("Einstellungen", "Settings") };
+			s.buttonIcons = { 0, 0xE721, 0xE713 };  // Search, Settings (Segoe Fluent Icons)
+			s.tabIcons = { 0, 0, 0, 0xE735 };  // Pinned: a star
 			s.bar = m_sel < 0 ? m_bar : -1;
 			s.top = m_top;
 			int64_t day = -1;
@@ -1153,10 +1156,10 @@ namespace Notes
 				s.previewColor = BadgeFor(e.cat, e.source, de).color;
 			} else {
 				static const char* const hintDe[] = { "Titel, Kategorie und Text. Ort und Datum im Spiel kommen von selbst dazu.",
-					"Eine Vorlage wählen und gleich losschreiben.", "In Titeln, Texten und Orten.",
+					"In Titeln, Texten und Orten.",
 					"Sprache, Bildschirmtastatur, Auto-Log." };
 				static const char* const hintEn[] = { "Title, category and text. The place and the game's date are added for you.",
-					"Pick a template and start writing.", "In titles, texts and places.", "Language, on-screen keyboard, auto log." };
+					"In titles, texts and places.", "Language, on-screen keyboard, auto log." };
 				if (m_bar >= kBarNew) {
 					const int b = m_bar - kBarNew;
 					s.previewTitle = b == 0 ? T("Neuer Eintrag", "New entry") : s.buttons[std::size_t(b)];
@@ -1249,25 +1252,30 @@ namespace Notes
 			s.buttons = { T("Speichern", "Save"), T("Verwerfen", "Discard") };
 			s.typing = m_typing;
 			s.osk = m_typing && m_osk;
-			s.cursor = m_typing ? Typed_()->cursor : 0;
+			s.cursor = m_typing && m_typingField != kFieldCat ? Typed_()->cursor : 0;
 			s.keyboard = m_kbd;
 			s.spaceLabel = T("Leertaste", "Space");
 			s.doneLabel = T("Fertig", "Done");
 			s.count = std::to_string(CodePoints(m_text.text)) + T(" Zeichen", " characters");
-			if (s.osk) s.headerRight = m_typingField == kFieldTitle ? T("Titel", "Title") : "Text";
+			if (s.osk) s.headerRight = "";
+			s.fieldName = m_typingField == kFieldTitle ? T("Titel", "Title") : "Text";
 			const std::string ctrlEnter = T("Strg+Enter", "Ctrl+Enter");
 			if (m_typing && m_osk) {
 				s.prompts = { { "\xE2\x86\x90\xE2\x86\x91\xE2\x86\x93\xE2\x86\x92", T("Taste", "Key") }, { "A", T("Tippen", "Type") }, { "X", T("Löschen", "Delete") },
-					{ "Y", T("Groß", "Shift") }, { "B", T("Fertig", "Done") } };
+					{ "Y", T("Groß", "Shift") }, { "LB RB", T("Kategorie", "Category") }, { "B", T("Fertig", "Done") } };
 			} else if (m_typing) {
 				s.status = m_captureOk ? T("Schreibmodus: Die Tastatur gehört der App. Laufen, Handy-Tasten und Spiel-Menüs sind aus.",
 											 "Write mode: the keyboard belongs to the app. Walking, phone keys and game menus are off.")
 				                       : T("Schreibmodus: Die Handy-Tasten ließen sich nicht abschalten. Rücktaste nicht lange halten.",
 											 "Write mode: the phone's keys could not be switched off. Do not hold Backspace.");
 				s.statusWarn = !m_captureOk;
-				s.prompts = { { "Enter", m_typingField == kFieldText ? T("Absatz", "Paragraph") : T("Weiter", "Next") }, { "Tab", T("Feld", "Field") },
-					{ "Esc", T("Fertig", "Done") }, { ctrlEnter, T("Speichern", "Save") } };
-				s.promptsLeft = m_captureOk ? T("Rücktaste halten löscht weiter", "Hold Backspace to keep deleting") : "";
+				if (m_typingField == kFieldCat)
+					s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Kategorie", "Category") }, { "Enter", T("Weiter", "Next") }, { "Tab", T("Feld", "Field") },
+						{ "Esc", T("Fertig", "Done") }, { ctrlEnter, T("Speichern", "Save") } };
+				else
+					s.prompts = { { "Enter", m_typingField == kFieldText ? T("Absatz", "Paragraph") : T("Weiter", "Next") }, { "Tab", T("Feld", "Field") },
+						{ "Esc", T("Fertig", "Done") }, { ctrlEnter, T("Speichern", "Save") } };
+				s.promptsLeft = T("Strg+\xE2\x86\x91\xE2\x86\x93 Kategorie", "Ctrl+\xE2\x86\x91\xE2\x86\x93 category");
 			} else {
 				s.status = T("Enter auf Titel oder Text: schreiben", "Enter on title or text: write");
 				if (m_field == kFieldCat)
@@ -1300,16 +1308,6 @@ namespace Notes
 			s.sel = m_settingsSel;
 			s.note = std::string("StarPhone Notes ") + kVersion + T("  \xC2\xB7  Einträge gelten pro Charakter", "  \xC2\xB7  Entries belong to the character");
 			s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") }, { "\xE2\x86\x90\xE2\x86\x92", T("Ändern", "Change") }, { back, T("Zurück", "Back") } };
-			draw = [s, w, h]() { return DrawSettings(s, w, h); };
-			break;
-		}
-		case View::kQuick: {
-			SettingsScene s;
-			s.header = T("Schnellnotiz", "Quick note");
-			for (const auto& t : kTemplates) s.rows.push_back({ de ? t.de : t.en, CategoryName(t.cat, de) });
-			s.sel = m_quickSel;
-			s.note = T("Die Vorlage setzt Titel und Kategorie, dann schreibst du gleich den Text.", "The template sets title and category; then you write the text.");
-			s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") }, { "Enter", T("Schreiben", "Write") }, { back, T("Zurück", "Back") } };
 			draw = [s, w, h]() { return DrawSettings(s, w, h); };
 			break;
 		}

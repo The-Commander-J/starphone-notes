@@ -34,6 +34,7 @@ namespace Notes
 	{
 		std::string              header, count;
 		std::vector<std::string> tabs;
+		std::vector<uint32_t>    tabIcons;  // an icon instead of the tab's name (0: the name)
 		int                      tab = 0;
 		std::vector<ListRow>     rows;   // headings and entries
 		int                      sel = -1;  // a row index (an entry), -1: the top bar
@@ -77,6 +78,7 @@ namespace Notes
 		bool                     typing = false;
 		std::size_t              cursor = 0;  // in the typed field
 		bool                     osk = false;  // the on-screen keyboard is shown
+		std::string              fieldName;    // with it: the field being typed in
 		Keyboard                 keyboard;
 		std::string              spaceLabel, doneLabel;
 		std::string              count;   // "212 Zeichen"

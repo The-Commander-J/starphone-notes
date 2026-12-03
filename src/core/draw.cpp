@@ -85,14 +85,33 @@ namespace Notes
 		// a drawn stand-in for the search and settings icons, for systems without the icon font
 		bool ShapeIcon(Canvas& c, uint32_t a_cp, int a_cx, int a_cy, float a_px, Rgb a_col)
 		{
-			if (a_cp != 0xE721 && a_cp != 0xE713) return false;
+			if (a_cp != 0xE721 && a_cp != 0xE713 && a_cp != 0xE735) return false;
 			const float r = a_px * 0.5f;
 			const int   n = int(std::ceil(r)) + 1;
 			for (int dy = -n; dy <= n; ++dy)
 				for (int dx = -n; dx <= n; ++dx) {
 					const float x = float(dx) + 0.5f, y = float(dy) + 0.5f;
 					float       d = 1e9f;  // distance outside the shape (negative inside)
-					if (a_cp == 0xE721) {
+					if (a_cp == 0xE735) {
+						// a five-pointed star: the polygon's edges, inside test by the winding of its points
+						float pts[10][2];
+						for (int k = 0; k < 10; ++k) {
+							const float ang = -1.5707963f + float(k) * 0.6283185f;
+							const float rad = (k % 2 ? 0.4f : 0.95f) * r;
+							pts[k][0] = std::cos(ang) * rad;
+							pts[k][1] = std::sin(ang) * rad + 0.06f * r;
+						}
+						float dist = 1e9f;
+						bool  inside = false;
+						for (int k = 0, j = 9; k < 10; j = k++) {
+							const float ax = pts[j][0], ay = pts[j][1], bx = pts[k][0], by = pts[k][1];
+							const float vx = bx - ax, vy = by - ay;
+							const float t = std::clamp(((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy), 0.0f, 1.0f);
+							dist = std::min(dist, std::hypot(x - ax - t * vx, y - ay - t * vy));
+							if ((ay > y) != (by > y) && x < ax + (y - ay) * vx / vy) inside = !inside;
+						}
+						d = inside ? -dist : dist;
+					} else if (a_cp == 0xE721) {
 						// a ring and a handle
 						const float cx = -0.18f * r, cy = -0.18f * r;
 						d = std::abs(std::hypot(x - cx, y - cy) - 0.52f * r) - 0.09f * r;
@@ -209,7 +228,7 @@ namespace Notes
 		Begin(c);
 		Header(c, g, v.header, v.count);
 		const float s = g.s;
-		const int   listW = g.wide ? int(float(W) * 0.52f) : W - g.pad;
+		const int   listW = g.wide ? int(float(W) * 0.45f) : W - g.pad;
 		int         y = g.headerBottom;
 
 		// tabs, or the search field while searching
@@ -219,12 +238,21 @@ namespace Notes
 			c.Frame(g.pad, y - int(6 * s), fw, fh, v.searchTyping ? 3 : 1, v.searchTyping ? kInk : kLine);
 			FieldText(c, g.pad + int(12 * s), y + int(4 * s), fw - int(24 * s), int(30 * s), v.search, v.searchCursor, v.searchTyping, 20.0f * s);
 		} else {
-			const int n = std::max(1, int(v.tabs.size())), tw = (listW - g.pad) / n;
-			for (int i = 0; i < int(v.tabs.size()); ++i) {
-				const int x = g.pad + i * tw;
+			// tabs with an icon are narrow, the others share the rest
+			const int n = int(v.tabs.size()), iconW = int(64 * s);
+			int       icons = 0;
+			for (int i = 0; i < n; ++i) icons += i < int(v.tabIcons.size()) && v.tabIcons[std::size_t(i)] ? 1 : 0;
+			const int textW = (listW - g.pad - icons * iconW) / std::max(1, n - icons);
+			int       x = g.pad;
+			for (int i = 0; i < n; ++i) {
+				const uint32_t icon = i < int(v.tabIcons.size()) ? v.tabIcons[std::size_t(i)] : 0;
+				const int      tw = icon ? iconW : textW;
+				const Rgb      col = i == v.tab ? kInk : kDim;
 				if (i == v.bar) Sel(c, g, x + 2, y - int(9 * s), tw - 4, int(52 * s));
-				c.TextCentered(x + tw / 2, y, c.Fit(v.tabs[std::size_t(i)], 21.0f * s, tw - 8), 21.0f * s, i == v.tab ? kInk : kDim);
+				if (!icon || !(c.Icon(icon, x + tw / 2, y + int(13 * s), 21.0f * s, col) || ShapeIcon(c, icon, x + tw / 2, y + int(13 * s), 24.0f * s, col)))
+					c.TextCentered(x + tw / 2, y, c.Fit(v.tabs[std::size_t(i)], 21.0f * s, tw - 8), 21.0f * s, col);
 				c.Fill(x + 4, y + int(34 * s), tw - 8, i == v.tab ? std::max(3, int(4 * s)) : 1, i == v.tab ? kInk : kLine);
+				x += tw;
 			}
 		}
 		y += int(56 * s);
@@ -274,7 +302,10 @@ namespace Notes
 				const Rgb tc = r.future ? kDim : kInk;
 				c.Text(g.pad + bs + int(16 * s), ry - int(2 * s), c.Fit(r.title, 23.0f * s, listW - g.pad - bs - int(60 * s)), 23.0f * s, tc);
 				c.Text(g.pad + bs + int(16 * s), ry + int(29 * s), c.Fit(r.sub, 17.0f * s, listW - g.pad - bs - int(30 * s)), 17.0f * s, kDim);
-				if (r.pinned) c.Fill(listW - int(24 * s), ry + int(8 * s), int(11 * s), int(11 * s), kYellow);
+				if (r.pinned) {
+					const int sx = listW - int(18 * s), sy = ry + int(13 * s);
+					if (!c.Icon(0xE735, sx, sy, 15.0f * s, kYellow)) ShapeIcon(c, 0xE735, sx, sy, 17.0f * s, kYellow);
+				}
 			}
 			ry += h;
 		}
@@ -303,7 +334,30 @@ namespace Notes
 				yy += int(44 * s);
 			}
 			if (!v.previewMeta.empty()) {
-				c.Text(ix, yy, c.Fit(v.previewMeta, 17.0f * s, iw), 17.0f * s, kDim);
+				// all of it, broken at the "·" separators onto more lines when needed
+				const float       mf = 17.0f * s;
+				const std::string sep = "  \xC2\xB7  ";
+				std::vector<std::string> parts;
+				for (std::size_t ps = 0;;) {
+					const std::size_t pe = v.previewMeta.find(sep, ps);
+					parts.push_back(v.previewMeta.substr(ps, pe == std::string::npos ? std::string::npos : pe - ps));
+					if (pe == std::string::npos) break;
+					ps = pe + sep.size();
+				}
+				std::string line;
+				int         lines = 0;
+				for (const auto& part : parts) {
+					const std::string next = line.empty() ? part : line + sep + part;
+					if (!line.empty() && c.TextWidth(next, mf) > iw && lines < 2) {
+						c.Text(ix, yy, line, mf, kDim);
+						yy += int(mf * 1.45f);
+						++lines;
+						line = part;
+					} else {
+						line = next;
+					}
+				}
+				c.Text(ix, yy, c.Fit(line, mf, iw), mf, kDim);
 				yy += int(38 * s);
 			}
 			const float f = 20.0f * s;
@@ -428,6 +482,30 @@ namespace Notes
 			c.TextCentered(x + w / 2, by + (h - int(19 * s * 1.2f)) / 2, t, 19.0f * s, kInk);
 		};
 
+		if (v.osk && !v.cats.empty()) {
+			// the categories in the header's right part (LB / RB change them)
+			const float cf = 16.0f * s;
+			const int   ch = int(34 * s), cgap = int(6 * s);
+			int         total = 0;
+			for (const auto& name : v.cats) total += c.TextWidth(name, cf) + int(18 * s) + cgap;
+			const int titleW = c.TextWidth(v.header, g.hf) + int(30 * s);
+			const int cy = int(float(H) * 0.018f) + int(g.hf * 0.3f);
+			if (g.pad + titleW + total <= W - g.pad) {
+				int x = W - g.pad - total + cgap;
+				for (int i = 0; i < int(v.cats.size()); ++i) {
+					const int  w = c.TextWidth(v.cats[std::size_t(i)], cf) + int(18 * s);
+					const bool on = i == v.cat;
+					if (on) c.Fill(x, cy, w, ch, kSelBg);
+					c.Frame(x, cy, w, ch, on ? 2 : 1, on ? kInk : kLine);
+					c.Text(x + int(9 * s), cy + int(7 * s), v.cats[std::size_t(i)], cf, on ? kInk : kDim);
+					x += w + cgap;
+				}
+			} else {
+				const std::string one = "\xE2\x80\xB9  " + v.cats[std::size_t(v.cat)] + "  \xE2\x80\xBA";
+				c.Text(W - g.pad - c.TextWidth(one, 18.0f * s), cy + int(6 * s), one, 18.0f * s, kInk);
+			}
+		}
+
 		if (!v.osk) {
 			// title and category
 			const int tw = g.wide ? int(float(W) * 0.5f) : W - 2 * g.pad, fh = int(46 * s);
@@ -460,7 +538,7 @@ namespace Notes
 		int       bh;
 		if (v.osk) bh = int(130 * s);
 		else bh = g.promptTop - int(76 * s) - y;
-		const bool xsel = v.field == 2;
+		const bool xsel = v.field == 2 || v.osk;
 		if (!v.osk) c.Text(g.pad, y - int(24 * s), v.textLabel, 16.0f * s, kDim);
 		c.Fill(bx, y, bw, bh, kField);
 		c.Frame(bx, y, bw, bh, xsel ? std::max(3, int(4 * s)) : 1, xsel ? kInk : kLine);
@@ -468,6 +546,8 @@ namespace Notes
 		const std::string& shown = v.osk && v.field == 0 ? v.title : v.text;
 		FieldText(c, bx + int(16 * s), y + int(12 * s), em.textW, bh - int(24 * s) - (v.osk ? 0 : int(20 * s)), shown,
 			typingText || (v.osk && v.typing) ? v.cursor : shown.size(), typingText || (v.osk && v.typing), em.px);
+		if (v.osk && !v.fieldName.empty())
+			c.Text(bx + bw - int(14 * s) - c.TextWidth(v.fieldName, 15.0f * s), y + int(8 * s), v.fieldName, 15.0f * s, kDim);
 		if (!v.count.empty() && !v.osk) c.Text(bx + bw - int(16 * s) - c.TextWidth(v.count, 16.0f * s), y + bh - int(30 * s), v.count, 16.0f * s, kDim);
 		y += bh;
 

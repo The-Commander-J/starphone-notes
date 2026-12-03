@@ -23,11 +23,11 @@ installiere die ZIP mit MO2 / Vortex als Mod. Danach liegt `Data\SFSE\Plugins\St
 
 | Ansicht | Tasten |
 |---|---|
-| Übersicht | Links die Einträge nach Datum, rechts die Vorschau. ←→ wechselt den Filter (Alle / Notizen / Auto-Log / Angeheftet), ↑↓ wählt, Enter öffnet. ↑ über dem ersten Eintrag führt zu den Filter-Reitern, noch einmal ↑ zu den Knöpfen *+ Neu*, *Schnellnotiz*, Suchen (Lupe) und Einstellungen (Zahnrad); ←→ wählt, ↓ geht zurück |
+| Übersicht | Links die Einträge nach Datum, rechts die Vorschau. ←→ wechselt den Filter (Alle / Notizen / Auto-Log / ★ Angeheftet), ↑↓ wählt, Enter öffnet. ↑ über dem ersten Eintrag führt zu den Filter-Reitern, noch einmal ↑ zu den Knöpfen *+ Neuer Eintrag*, Suchen (Lupe) und Einstellungen (Zahnrad); ←→ wählt, ↓ geht zurück |
 | Eintrag | Die Aktionen (*Bearbeiten*, *Anheften*, *Löschen*) sind sofort aktiv: ↑↓ wählt, Enter führt aus. ←→ blättert in langen Texten seitenweise, danach (und bei kurzen Texten) zum vorigen / nächsten Eintrag |
 | Editor | ↑↓ wählt Titel, Kategorie, Text, *Speichern*, *Verwerfen*. ←→ ändert die Kategorie. Enter auf Titel oder Text startet den **Schreibmodus** |
-| Schreibmodus (PC) | Tippen wie gewohnt. Enter = neuer Absatz (im Titel: weiter zum Text), Tab = Feld wechseln, Pfeile / Pos1 / Ende / Entf, Strg+← → wortweise, Strg+Rücktaste löscht ein Wort, **Esc** beendet den Schreibmodus, **Strg+Enter** speichert |
-| Schreibmodus (Controller) | Eigene Bildschirmtastatur: Steuerkreuz wählt, A tippt, X löscht, Y schaltet groß, B beendet. *?123* für Zeichen |
+| Schreibmodus (PC) | Tippen wie gewohnt. Enter = neuer Absatz (im Titel: weiter zum Text), Tab = Feld wechseln (Titel → Kategorie → Text; auf der Kategorie ändert ←→ sie), **Strg+↑↓** wechselt die Kategorie aus jedem Feld, Pfeile / Pos1 / Ende / Entf, Strg+← → wortweise, Strg+Rücktaste löscht ein Wort, **Esc** beendet den Schreibmodus, **Strg+Enter** speichert |
+| Schreibmodus (Controller) | Eigene Bildschirmtastatur: Steuerkreuz wählt, A tippt, X löscht, Y schaltet groß, **LB / RB** wechselt die Kategorie, B beendet. *?123* für Zeichen |
 
 **Schreibmodus:** Solange er läuft, gehört die Tastatur der App. Die Spielsteuerung ist aus (Laufen, Umschauen,
 Springen, Kampf, Menüs, Konsole, Scanner …), und das Handy selbst reagiert auf keine Taste, auch nicht auf eine

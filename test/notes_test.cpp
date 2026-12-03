@@ -311,7 +311,15 @@ namespace
 		CHECK(app.CurrentView() == App::View::kEdit && app.Typing() && !app.OnScreenKeyboard() && h.capture);
 		CHECK(h.timers["tick"] > 0);
 		h.Type("Händler in Neon hat Aldumit");
-		h.Special(Typed::kEnter);  // title -> text
+		h.Special(Typed::kTab);  // title -> category
+		h.Special(Typed::kRight);
+		h.Type("x");  // nothing to type into here
+		Tick(app);
+		CHECK(app.EditCategory() == 1 && app.Typing() && app.EditTitle() == "Händler in Neon hat Aldumit");
+		h.Special(Typed::kUp, true);  // Ctrl+Up: back to "note"
+		Tick(app);
+		CHECK(app.EditCategory() == 0);
+		h.Special(Typed::kTab);  // -> text
 		h.Type("Der Händler in Ebbside verkauft Aldumit für 260 Cr.\nMit genug Credits zurückkommen – 30 Stück!");
 		Tick(app);
 		CHECK(app.EditTitle() == "Händler in Neon hat Aldumit");
@@ -361,7 +369,7 @@ namespace
 		CHECK(app.VisibleCount() == 4);
 
 		// search
-		Button(app, 2);
+		Button(app, 1);
 		CHECK(app.Typing());
 		h.Type("ryujin");
 		Tick(app);
@@ -373,16 +381,27 @@ namespace
 		CHECK(Key(app, kBack) == 1 && app.VisibleCount() == 4);  // Back clears the search
 		CHECK(Key(app, kBack) == 0);  // then leaves
 
-		// quick note with the controller: the on-screen keyboard
-		Button(app, 1);
-		CHECK(app.CurrentView() == App::View::kQuick);
-		Save(h, "notes_quick.png");
-		Key(app, kDown);  // vendor
+		// a new entry with the controller: the on-screen keyboard, the title first
 		h.pad = kPadA;
-		Key(app, kEnter);
+		Button(app, 0);
 		h.pad = 0;
 		CHECK(app.CurrentView() == App::View::kEdit && app.Typing() && app.OnScreenKeyboard());
-		CHECK(app.EditTitle() == "Händler");
+		Tick(app);
+		// RB / LB: the category while writing
+		h.pad = kPadRB;
+		Tick(app);
+		h.pad = 0;
+		Tick(app);
+		h.pad = kPadRB;
+		Tick(app);
+		h.pad = 0;
+		Tick(app);
+		CHECK(app.EditCategory() == 2 && app.Typing());
+		h.pad = kPadLB;
+		Tick(app);
+		h.pad = 0;
+		Tick(app);
+		CHECK(app.EditCategory() == 1);
 		// type "Hi": shift, h, i
 		h.pad = kPadY;
 		Tick(app);
@@ -395,13 +414,13 @@ namespace
 		Key(app, kUp);
 		for (int i = 0; i < 2; ++i) Key(app, kRight);  // row 1: "i" is col 7
 		Key(app, kEnter);
-		CHECK(app.EditText() == "Hi");
+		CHECK(app.EditTitle() == "Hi");
 		Save(h, "notes_edit_osk.png");
 		h.pad = kPadX;
 		Tick(app);
 		h.pad = 0;
 		Tick(app);
-		CHECK(app.EditText() == "H");
+		CHECK(app.EditTitle() == "H");
 		Key(app, kBack);  // B: done typing
 		CHECK(!app.Typing() && app.CurrentView() == App::View::kEdit);
 		Save(h, "notes_edit_nav.png");
@@ -445,7 +464,7 @@ namespace
 		CHECK(app.VisibleCount() == 2);
 
 		// English
-		Button(app, 3);
+		Button(app, 2);
 		CHECK(app.CurrentView() == App::View::kSettings);
 		for (int i = 0; i < 8; ++i) Key(app, kUp);
 		Key(app, kRight);  // auto -> German
