@@ -2,8 +2,8 @@
 
 Ein Logbuch / Notizbuch als App für die Starfield-Mod [StarPhone Pro Max](https://www.nexusmods.com/starfield/mods/18959).
 Eigene Notizen mit voller Tastatur (Umlaute, Groß/klein, Satzzeichen), dazu ein automatisches Log aus dem Spiel:
-Missionen, Orte, Stufenaufstiege und auf Wunsch Fotos. Jeder Eintrag merkt sich Datum im Spiel, Ort, Koordinaten,
-Stufe und Credits.
+Missionen, Orte und auf Wunsch Fotos (Stufenaufstiege zeigt das Handy selbst an). Jeder Eintrag merkt sich Datum im
+Spiel, Ort, Koordinaten und Credits.
 
 Die App ist ein eigenes SFSE-Plugin (`StarPhoneNotes.dll`) und nutzt die App-Schnittstelle des Handys
 ([`include/StarPhoneAPI.h`](include/StarPhoneAPI.h), aus dem [Repo der Mod](https://github.com/Stevenzsc/starfield-phone)).
@@ -49,7 +49,7 @@ während des Schreibens weggesteckt, bleibt der Text als Entwurf erhalten.
 
 **Einstellungen** (in der App oder unter *Einstellungen > App-Einstellungen* des Handys): Sprache (Automatisch /
 Deutsch / English), Bildschirmtastatur, Auto-Log (ganz aus: keine automatischen Einträge,
-vorhandene und ihre Filter werden ausgeblendet; sonst einzeln für Missionen / Orte / Stufen / Fotos), Einträge mit
+vorhandene und ihre Filter werden ausgeblendet; sonst einzeln für Missionen / Orte / Fotos), Einträge mit
 späterem Datum als dem aktuellen Spieldatum (grau zeigen / ausblenden), letzte Notiz auf dem Startbildschirm.
 
 ## Grenzen

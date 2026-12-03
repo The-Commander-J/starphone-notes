@@ -276,7 +276,8 @@ namespace
 		app.OnEvent({ kTopic, "location_change", 0, 0, R"({"location_id":"00012345","system":"Alpha Centauri","planet":"Jemison","place":"Akila City"})" });
 		CHECK(app.Entries().size() == 1);
 		h.now.h = 9, h.now.min = 30;
-		app.OnEvent({ kTopic, "level_up", 0, 0, R"({"level":24})" });
+		app.OnEvent({ kTopic, "location_change", 0, 0, R"({"location_id":"00054321","system":"Alpha Centauri","planet":"Jemison","place":"The Lodge"})" });
+		app.OnEvent({ kTopic, "level_up", 0, 0, R"({"level":24})" });  // level ups: the phone itself shows them
 		app.OnEvent({ kTopic, "photo_taken", 0, 0, R"({"source":"camera"})" });  // off by default
 		CHECK(app.Entries().size() == 2);
 		h.now = { 2330, 6, 14, 19, 5 };
@@ -461,7 +462,7 @@ namespace
 		Save(h, "notes_future.png");
 		app.OnEvent({ kOpen, "settings", 0, 0, "" });
 		CHECK(app.CurrentView() == App::View::kSettings);
-		for (int i = 0; i < 7; ++i) Key(app, kDown);
+		for (int i = 0; i < 6; ++i) Key(app, kDown);
 		Key(app, kRight);
 		CHECK(app.CurrentSettings().hideFuture);
 		Save(h, "notes_settings.png");
@@ -471,7 +472,7 @@ namespace
 		// English
 		Button(app, 2);
 		CHECK(app.CurrentView() == App::View::kSettings);
-		for (int i = 0; i < 9; ++i) Key(app, kUp);  // nine rows: once around
+		for (int i = 0; i < 8; ++i) Key(app, kUp);  // eight rows: once around
 		Key(app, kRight);  // auto -> German
 		Key(app, kRight);  // -> English
 		CHECK(app.CurrentSettings().language == 2);
@@ -529,7 +530,7 @@ namespace
 			Key(app, kDown);
 			Save(h, "notes_list_noauto.png");
 			const size_t before = app.Entries().size();
-			app.OnEvent({ kTopic, "level_up", 0, 0, R"({"level":25})" });
+			app.OnEvent({ kTopic, "location_change", 0, 0, R"({"location_id":"00099999","system":"Sol","planet":"Mars","place":"Cydonia"})" });
 			CHECK(app.Entries().size() == before);
 			app.OnEvent({ kOpen, "settings", 0, 0, "" });
 			Key(app, kRight);  // still on the auto log row

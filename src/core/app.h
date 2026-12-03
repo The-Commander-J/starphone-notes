@@ -1,5 +1,5 @@
 // The notebook app: list, entry, editor with write mode (PC keyboard or the on-screen keyboard), quick notes,
-// search, automatic entries (missions, places, level, photos) and settings. It talks to the phone and the game only
+// search, automatic entries (missions, places, photos) and settings. It talks to the phone and the game only
 // through Host, so the tests can drive it without the game.
 //
 // Threads: every App function runs under the caller's lock (the plugin holds one mutex for events). Pictures are
@@ -21,7 +21,7 @@
 namespace Notes
 {
 	inline constexpr const char* kAppId = "commanderj.notes";
-	inline constexpr const char* kVersion = "0.1.3";
+	inline constexpr const char* kVersion = "0.1.4";
 	inline constexpr int         kMaxEntries = 950;  // the phone keeps at most 1000 values per app and character
 
 	// the phone's event numbers and keys (StarPhoneAPI.h)
@@ -85,7 +85,7 @@ namespace Notes
 		int  language = 0;  // 0 automatic, 1 German, 2 English
 		int  osk = 0;       // on-screen keyboard: 0 with the controller, 1 always, 2 never
 		bool autoLog = true;  // off: no automatic entries, and those there are put away
-		bool autoMission = true, autoPlace = true, autoLevel = true, autoPhoto = false;
+		bool autoMission = true, autoPlace = true, autoPhoto = false;
 		bool hideFuture = false;  // entries written after the loaded save: hidden (else grey)
 		bool widget = true;
 

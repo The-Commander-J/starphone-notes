@@ -1,5 +1,8 @@
 StarPhone Notes: Logbuch / Notizbuch für StarPhone Pro Max.
 
+Neu in 0.1.4:
+- Auto-Log ohne Stufenaufstiege (die zeigt das Handy schon selbst an); im Eintrag steht keine Stufe mehr, nur noch Credits
+
 Neu in 0.1.3:
 - Auto-Log ganz abschaltbar: dann keine automatischen Einträge, und die Filter „Alle“ und „Auto-Log“ verschwinden
 - Editor: In der Titelzeile wählt ←→ die Kategorie direkt (ohne Strg); im Text bewegen die Pfeile den Cursor
@@ -19,10 +22,10 @@ Neu in 0.1.1:
 
 Alles in der App:
 
-- Einträge mit Titel, Kategorie (Notiz, Mission, Handel, Ort, Crew, To-do) und Text; Datum im Spiel, Ort, Koordinaten, Stufe und Credits kommen von selbst dazu
+- Einträge mit Titel, Kategorie (Notiz, Mission, Handel, Ort, Crew, To-do) und Text; Datum im Spiel, Ort, Koordinaten und Credits kommen von selbst dazu
 - Schreibmodus mit voller PC-Tastatur (Umlaute, Groß/klein, Satzzeichen); Spielsteuerung und Handy-Tasten sind solange aus
 - Eigene Bildschirmtastatur für den Controller
-- Auto-Log: Missionen, Orte, Stufenaufstiege, Fotos (einzeln abschaltbar)
+- Auto-Log: Missionen, Orte, Fotos (einzeln abschaltbar)
 - Filter, Suche, Anheften; gespeichert pro Charakter
 - Deutsch / English
 

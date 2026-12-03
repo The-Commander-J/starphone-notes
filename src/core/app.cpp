@@ -37,7 +37,7 @@ namespace Notes
 
 	std::string Settings::Save() const
 	{
-		nlohmann::json j = { { "language", language }, { "osk", osk }, { "mission", autoMission }, { "place", autoPlace }, { "level", autoLevel },
+		nlohmann::json j = { { "language", language }, { "osk", osk }, { "mission", autoMission }, { "place", autoPlace }, 
 			{ "photo", autoPhoto }, { "autoLog", autoLog }, { "hideFuture", hideFuture }, { "widget", widget } };
 		return j.dump();
 	}
@@ -51,7 +51,6 @@ namespace Notes
 			osk = std::clamp(j.value("osk", 0), 0, 2);
 			autoMission = j.value("mission", true);
 			autoPlace = j.value("place", true);
-			autoLevel = j.value("level", true);
 			autoPhoto = j.value("photo", false);
 			autoLog = j.value("autoLog", true);
 			hideFuture = j.value("hideFuture", false);
@@ -86,7 +85,6 @@ namespace Notes
 		const bool on = m_settings.autoLog;
 		m_host.Subscribe("quest_update", on && m_settings.autoMission);
 		m_host.Subscribe("location_change", on && m_settings.autoPlace);
-		m_host.Subscribe("level_up", on && m_settings.autoLevel);
 		m_host.Subscribe("photo_taken", on && m_settings.autoPhoto);
 	}
 
@@ -300,12 +298,6 @@ namespace Notes
 			if (!planet.empty()) e.planet = planet;
 			if (!system.empty()) e.system = system;
 			e.title = T("Angekommen: ", "Arrived: ") + where;
-		} else if (a_topic == "level_up" && m_settings.autoLevel) {
-			const std::string level = str("level");
-			e.source = kAutoLevel;
-			e.cat = kNote;
-			e.title = T("Stufe ", "Reached level ") + level + T(" erreicht", "");
-			if (!level.empty()) e.level = std::atoi(level.c_str());
 		} else if (a_topic == "photo_taken" && m_settings.autoPhoto) {
 			e.source = kAutoPhoto;
 			e.cat = kNote;
@@ -1029,7 +1021,7 @@ namespace Notes
 	std::vector<int> App::SettingRows() const
 	{
 		std::vector<int> rows = { 0, 1, 8 };
-		if (m_settings.autoLog) rows.insert(rows.end(), { 2, 3, 4, 5 });
+		if (m_settings.autoLog) rows.insert(rows.end(), { 2, 3, 5 });
 		rows.insert(rows.end(), { 6, 7 });
 		return rows;
 	}
@@ -1061,7 +1053,6 @@ namespace Notes
 		case 1: s.osk = (s.osk + a_dir + 3) % 3; break;
 		case 2: s.autoMission = !s.autoMission; break;
 		case 3: s.autoPlace = !s.autoPlace; break;
-		case 4: s.autoLevel = !s.autoLevel; break;
 		case 5: s.autoPhoto = !s.autoPhoto; break;
 		case 6:
 			s.hideFuture = !s.hideFuture;
@@ -1202,9 +1193,9 @@ namespace Notes
 					s.previewText = de ? hintDe[b] : hintEn[b];
 				} else {
 					static const char* const tabDe[] = { "Alle Einträge, die neuesten oben.", "Nur deine eigenen Notizen.",
-						"Nur die automatischen Einträge: Missionen, Orte, Stufen, Fotos.", "Nur angeheftete Einträge." };
+						"Nur die automatischen Einträge: Missionen, Orte, Fotos.", "Nur angeheftete Einträge." };
 					static const char* const tabEn[] = { "All entries, newest first.", "Only your own notes.",
-						"Only the automatic entries: missions, places, levels, photos.", "Only pinned entries." };
+						"Only the automatic entries: missions, places, photos.", "Only pinned entries." };
 					s.previewTitle = tabNames[m_tab] + "  \xC2\xB7  " + std::to_string(m_vis.size());
 					s.previewText = de ? tabDe[m_tab] : tabEn[m_tab];
 				}
@@ -1245,11 +1236,7 @@ namespace Notes
 			const std::string where = PlaceLine(*e);
 			if (!where.empty()) s.meta.push_back({ T("Ort", "Place"), where + (e->system.empty() || e->system == where ? "" : "  \xC2\xB7  " + e->system) });
 			s.meta.push_back({ T("Datum", "Date"), FormatDate(e->date, de) });
-			if (e->level > 0 || e->credits >= 0) {
-				std::string lv = e->level > 0 ? std::to_string(e->level) : "\xE2\x80\x94";
-				if (e->credits >= 0) lv += "  \xC2\xB7  " + Credits(e->credits);
-				s.meta.push_back({ T("Stufe  \xC2\xB7  Credits", "Level  \xC2\xB7  Credits"), lv });
-			}
+			if (e->credits >= 0) s.meta.push_back({ "Credits", Credits(e->credits) });
 			if (e->gps) {
 				char buf[64];
 				std::snprintf(buf, sizeof(buf), "%.1f\xC2\xB0 %s  %.1f\xC2\xB0 %s", std::abs(e->lat), e->lat >= 0 ? "N" : "S", std::abs(e->lon),
@@ -1337,7 +1324,7 @@ namespace Notes
 				{ T("Bildschirmtastatur", "On-screen keyboard"), de ? oskDe[m_settings.osk] : oskEn[m_settings.osk] },
 				{ "    " + T("Missionen", "Missions"), m_settings.autoMission ? on : off },
 				{ "    " + T("Orte", "Places"), m_settings.autoPlace ? on : off },
-				{ "    " + T("Stufenaufstiege", "Level ups"), m_settings.autoLevel ? on : off },
+				{ "", "" },  // 4: was level ups (the phone shows them itself)
 				{ "    " + T("Fotos", "Photos"), m_settings.autoPhoto ? on : off },
 				{ T("Einträge mit späterem Datum", "Entries dated later"), m_settings.hideFuture ? T("Ausblenden", "Hide") : T("Grau zeigen", "Show grey") },
 				{ T("Letzte Notiz auf dem Startbildschirm", "Last note on the home screen"), m_settings.widget ? on : off },
