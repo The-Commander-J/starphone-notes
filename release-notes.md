@@ -1,5 +1,12 @@
 StarPhone Notes: Logbuch / Notizbuch für StarPhone Pro Max.
 
+Neu in 0.1.1:
+- Übersicht: Filter-Reiter und Knöpfe sind zwei Ebenen (↑ / ↓), man kommt von den Knöpfen immer zurück zu den Filtern
+- Suchen und Einstellungen als Icons (Lupe, Zahnrad)
+- Geöffneter Eintrag: Bearbeiten / Anheften / Löschen sofort wählbar, ←→ blättert lange Texte seitenweise
+
+Alles in der App:
+
 - Einträge mit Titel, Kategorie (Notiz, Mission, Handel, Ort, Crew, To-do) und Text; Datum im Spiel, Ort, Koordinaten, Stufe und Credits kommen von selbst dazu
 - Schreibmodus mit voller PC-Tastatur (Umlaute, Groß/klein, Satzzeichen); Spielsteuerung und Handy-Tasten sind solange aus
 - Eigene Bildschirmtastatur für den Controller

@@ -82,6 +82,40 @@ namespace Notes
 			if (!a_left.empty()) c.Text(g.pad, by + int(pf * 0.3f), c.Fit(a_left, pf * 0.8f, std::max(0, x - g.pad - int(pf))), pf * 0.8f, kDim);
 		}
 
+		// a drawn stand-in for the search and settings icons, for systems without the icon font
+		bool ShapeIcon(Canvas& c, uint32_t a_cp, int a_cx, int a_cy, float a_px, Rgb a_col)
+		{
+			if (a_cp != 0xE721 && a_cp != 0xE713) return false;
+			const float r = a_px * 0.5f;
+			const int   n = int(std::ceil(r)) + 1;
+			for (int dy = -n; dy <= n; ++dy)
+				for (int dx = -n; dx <= n; ++dx) {
+					const float x = float(dx) + 0.5f, y = float(dy) + 0.5f;
+					float       d = 1e9f;  // distance outside the shape (negative inside)
+					if (a_cp == 0xE721) {
+						// a ring and a handle
+						const float cx = -0.18f * r, cy = -0.18f * r;
+						d = std::abs(std::hypot(x - cx, y - cy) - 0.52f * r) - 0.09f * r;
+						const float ax = cx + 0.52f * r * 0.7071f, ay = cy + 0.52f * r * 0.7071f, bx = 0.9f * r, by = 0.9f * r;
+						const float vx = bx - ax, vy = by - ay;
+						const float t = std::clamp(((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy), 0.0f, 1.0f);
+						d = std::min(d, std::hypot(x - ax - t * vx, y - ay - t * vy) - 0.12f * r);
+					} else {
+						// a gear: a ring with eight teeth
+						const float rr = std::hypot(x, y);
+						const float ang = std::atan2(y, x);
+						const float step = 3.14159265f / 4;
+						const float off = std::abs(std::remainder(ang, step)) * rr;  // distance from the nearest tooth's middle line
+						const float body = std::max(0.3f * r - rr, rr - 0.66f * r);
+						const float tooth = std::max({ off - 0.15f * r, rr - 0.92f * r, 0.5f * r - rr });
+						d = std::min(body, tooth);
+					}
+					const float a = std::clamp(0.5f - d, 0.0f, 1.0f);
+					if (a > 0) c.Fill(a_cx + dx, a_cy + dy, 1, 1, a_col, a);
+				}
+			return true;
+		}
+
 		void Sel(Canvas& c, const Geo& g, int x, int y, int w, int h)
 		{
 			c.Fill(x, y, w, h, kSelBg);
@@ -188,23 +222,32 @@ namespace Notes
 			const int n = std::max(1, int(v.tabs.size())), tw = (listW - g.pad) / n;
 			for (int i = 0; i < int(v.tabs.size()); ++i) {
 				const int x = g.pad + i * tw;
+				if (i == v.bar) Sel(c, g, x + 2, y - int(9 * s), tw - 4, int(52 * s));
 				c.TextCentered(x + tw / 2, y, c.Fit(v.tabs[std::size_t(i)], 21.0f * s, tw - 8), 21.0f * s, i == v.tab ? kInk : kDim);
 				c.Fill(x + 4, y + int(34 * s), tw - 8, i == v.tab ? std::max(3, int(4 * s)) : 1, i == v.tab ? kInk : kLine);
 			}
 		}
 		y += int(56 * s);
 
-		// buttons: in the preview panel (landscape) or above the list (upright)
+		// buttons: beside the tabs (landscape) or under them (upright); icon buttons are square
 		auto buttons = [&](int bx, int by, int bw, int bh) {
-			const int n = std::max(1, int(v.buttons.size())), gap = int(12 * s), w = (bw - (n - 1) * gap) / n;
-			for (int i = 0; i < int(v.buttons.size()); ++i) {
-				const int x = bx + i * (w + gap);
-				if (v.sel < 0 && i == v.button) Sel(c, g, x, by, w, bh);
+			const int n = int(v.buttons.size()), gap = int(12 * s);
+			int       icons = 0;
+			for (int i = 0; i < n; ++i) icons += i < int(v.buttonIcons.size()) && v.buttonIcons[std::size_t(i)] ? 1 : 0;
+			const int texts = std::max(1, n - icons);
+			const int tw = (bw - (n - 1) * gap - icons * bh) / texts;
+			int       x = bx;
+			for (int i = 0; i < n; ++i) {
+				const uint32_t icon = i < int(v.buttonIcons.size()) ? v.buttonIcons[std::size_t(i)] : 0;
+				const int      w = icon ? bh : tw;
+				if (v.bar == 4 + i) Sel(c, g, x, by, w, bh);
 				else {
 					c.Fill(x, by, w, bh, kButton);
 					c.Frame(x, by, w, bh, 1, kLine);
 				}
-				c.TextCentered(x + w / 2, by + (bh - int(18 * s * 1.2f)) / 2, c.Fit(v.buttons[std::size_t(i)], 18.0f * s, w - 10), 18.0f * s, kInk);
+				if (!icon || !(c.Icon(icon, x + w / 2, by + bh / 2, 22.0f * s, kInk) || ShapeIcon(c, icon, x + w / 2, by + bh / 2, 24.0f * s, kInk)))
+					c.TextCentered(x + w / 2, by + (bh - int(18 * s * 1.2f)) / 2, c.Fit(v.buttons[std::size_t(i)], 18.0f * s, w - 10), 18.0f * s, kInk);
+				x += w + gap;
 			}
 		};
 		if (!g.wide) {
@@ -246,12 +289,15 @@ namespace Notes
 
 		// preview panel (landscape)
 		if (g.wide) {
-			const int px = listW + int(30 * s), pw = W - g.pad - px, py = g.headerBottom - int(6 * s), ph = g.promptTop - int(18 * s) - py;
+			const int px = listW + int(30 * s), pw = W - g.pad - px;
+			const int bh = int(46 * s);
+			buttons(px, g.headerBottom - int(10 * s), pw, bh);
+			const int py = g.headerBottom + bh + int(4 * s), ph = g.promptTop - int(18 * s) - py;
 			c.Fill(px, py, pw, ph, kPanel, 0.85f);
 			c.Fill(px, py, std::max(3, int(4 * s)), ph, v.previewColor);
 			int       yy = py + int(18 * s);
 			const int iw = pw - int(48 * s), ix = px + int(24 * s);
-			const int bh = int(46 * s), by = py + ph - bh - int(20 * s);
+			const int by = py + ph;
 			if (!v.previewTitle.empty()) {
 				c.Text(ix, yy, c.Fit(v.previewTitle, 27.0f * s, iw), 27.0f * s, kInk);
 				yy += int(44 * s);
@@ -265,7 +311,6 @@ namespace Notes
 			c.Clip(0, by - int(8 * s));
 			Para(c, ix, yy, iw, v.previewText, f, kInk, maxLines);
 			c.NoClip();
-			buttons(ix, by, iw, bh);
 		}
 		DrawPrompts(c, g, v.prompts);
 		return c.Take();

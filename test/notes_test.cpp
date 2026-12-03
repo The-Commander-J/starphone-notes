@@ -140,7 +140,9 @@ namespace
 	void Button(App& a, int n)
 	{
 		for (int i = 0; i < 100 && a.ListSelection() >= 0; ++i) Key(a, kUp);
-		for (int i = 0; i < 4 && a.ListButton() != n; ++i) Key(a, kRight);
+		Key(a, kUp);  // tabs -> buttons
+		for (int i = 0; i < 8 && a.ListBar() > 4 + n; ++i) Key(a, kLeft);
+		for (int i = 0; i < 8 && a.ListBar() < 4 + n; ++i) Key(a, kRight);
 		Key(a, kEnter);
 	}
 	void Tick(App& a) { a.OnEvent({ kTimer, "tick", 0, 0, "" }); }
@@ -287,7 +289,24 @@ namespace
 
 		// a new entry typed on the PC keyboard
 		h.now = { 2330, 6, 14, 21, 40 };
-		CHECK(Key(app, kUp) == 1);  // to the buttons
+		CHECK(app.ListSelection() == -1 && app.ListBar() == 0);  // opened empty: on the tabs
+		CHECK(Key(app, kDown) == 1 && app.ListSelection() == 0);  // into the list
+		CHECK(Key(app, kUp) == 1 && app.ListSelection() == -1 && app.ListBar() == 0);  // back to the tabs
+		CHECK(Key(app, kUp) == 1 && app.ListBar() == 4);  // to the buttons: "+ New"
+		CHECK(Key(app, kDown) == 1 && app.ListBar() == 0);  // back to the tabs
+		CHECK(Key(app, kRight) == 1 && app.ListBar() == 1 && app.VisibleCount() == 0);  // notes: none yet
+		CHECK(Key(app, kDown) == 1 && app.ListSelection() == -1);  // nothing to go into
+		CHECK(Key(app, kLeft) == 1 && app.ListBar() == 0 && app.VisibleCount() == 3);
+		Key(app, kUp);
+		CHECK(Key(app, kLeft) == 1 && app.ListBar() == 0);  // from the first button back to the current tab
+		Key(app, kUp);
+		CHECK(app.ListBar() == 4);
+		Key(app, kRight);
+		Key(app, kRight);
+		CHECK(app.ListBar() == 6);
+		Save(h, "notes_list_bar.png");
+		Key(app, kLeft);
+		Key(app, kLeft);
 		CHECK(Key(app, kEnter) == 1);
 		CHECK(app.CurrentView() == App::View::kEdit && app.Typing() && !app.OnScreenKeyboard() && h.capture);
 		CHECK(h.timers["tick"] > 0);
@@ -314,13 +333,11 @@ namespace
 		Save(h, "notes_read.png");
 		const int64_t id = app.ReadId();
 
-		// pin it from the actions
-		CHECK(Key(app, kEnter) == 1);
+		// pin it: the actions are active right away
 		Key(app, kDown);
 		Key(app, kEnter);
 		CHECK(app.Entries()[0].pinned);
 		Save(h, "notes_read_actions.png");
-		Key(app, kBack);
 		Key(app, kBack);
 		CHECK(app.CurrentView() == App::View::kList);
 		Save(h, "notes_list.png");
@@ -441,11 +458,11 @@ namespace
 
 		// delete
 		app.OnEvent({ kOpen, "", 0, 0, "" });
+		for (int i = 0; i < 3 && app.ListSelection() < 0; ++i) Key(app, kDown);  // buttons -> tabs -> list
 		Key(app, kDown);
 		Key(app, kEnter);
 		CHECK(app.CurrentView() == App::View::kRead);
 		const int64_t del = app.ReadId();
-		Key(app, kEnter);
 		Key(app, kUp);  // delete (wraps)
 		Key(app, kEnter);
 		CHECK(h.dialogTag == "delete");
@@ -454,6 +471,17 @@ namespace
 		bool gone = true;
 		for (const auto& e : app.Entries()) gone = gone && e.id != del;
 		CHECK(gone && !h.store[kCharacter].count("e" + std::to_string(del)));
+		// short texts: Left / Right go to the next entry
+		CHECK(app.CurrentView() == App::View::kList);
+		Key(app, kEnter);
+		{
+			const int64_t first = app.ReadId();
+			Key(app, kRight);
+			CHECK(app.CurrentView() == App::View::kRead && app.ReadId() != first);
+			Key(app, kLeft);
+			CHECK(app.ReadId() == first);
+			Key(app, kBack);
+		}
 		(void)id;
 
 		// upright screen

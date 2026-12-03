@@ -36,10 +36,11 @@ namespace Notes
 		std::vector<std::string> tabs;
 		int                      tab = 0;
 		std::vector<ListRow>     rows;   // headings and entries
-		int                      sel = -1;  // a row index (an entry), -1: the buttons
+		int                      sel = -1;  // a row index (an entry), -1: the top bar
 		int                      top = 0;   // first row shown (ListLayout tells what fits)
 		std::vector<std::string> buttons;
-		int                      button = 0;
+		std::vector<uint32_t>    buttonIcons;  // an icon instead of the label (0: the label)
+		int                      bar = -1;     // the top bar's selection: 0..3 a tab, 4.. a button; -1 none
 		// the selected entry, or a hint
 		std::string previewTitle, previewMeta, previewText;
 		Rgb         previewColor = kStripe[3];

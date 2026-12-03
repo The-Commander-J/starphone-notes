@@ -13,7 +13,7 @@ namespace Notes
 {
 	namespace
 	{
-		constexpr int kButtonNew = 0, kButtonQuick = 1, kButtonSearch = 2, kButtonSettings = 3;
+		constexpr int kBarNew = 4, kBarQuick = 5, kBarSearch = 6, kBarSettings = 7, kBarCount = 8;  // 0..3: the tabs
 		constexpr int kFieldTitle = 0, kFieldCat = 1, kFieldText = 2, kFieldSave = 3, kFieldDiscard = 4, kFieldSearch = 9;
 		constexpr int kSettingRows = 8;
 
@@ -382,7 +382,7 @@ namespace Notes
 		case kDialog:
 			if (ev.target == "delete" && ev.value == 0) {
 				Remove(m_readId);
-				m_action = -1;
+				m_action = 0;
 				Rebuild();
 				Go(View::kList);
 			} else if (ev.target == "leave") {
@@ -424,6 +424,7 @@ namespace Notes
 			m_sel = m_vis.empty() ? -1 : 0;
 			for (int k = 0; k < int(m_vis.size()); ++k)
 				if (m_entries[std::size_t(m_vis[std::size_t(k)])].id == selId) m_sel = k;
+			if (m_sel < 0) m_bar = searching ? kBarNew : m_tab;
 		}
 		ScrollList();
 	}
@@ -470,15 +471,23 @@ namespace Notes
 			else if (m_osk) OnOskKey(a_key);
 			return 1;
 		}
-		const int nButtons = 4;
+		// the top bar (m_sel -1) has two rows: the four filter tabs (a tab filters at once), and above them the buttons.
+		// Up: entries -> tabs -> buttons, Down back; Right from the last tab reaches the buttons, Left from the first
+		// button returns to the current tab. While searching the tabs are hidden.
+		const bool searching = !m_search.text.empty();
+		const bool onButtons = m_sel < 0 && m_bar >= kBarNew;
 		switch (a_key) {
 		case kUp:
 			if (m_sel > 0) --m_sel;
-			else if (m_sel == 0) m_sel = -1;
+			else if (m_sel == 0) {
+				m_sel = -1;
+				m_bar = searching ? kBarNew : m_tab;
+			} else if (!onButtons) m_bar = kBarNew;
 			else return 1;
 			break;
 		case kDown:
-			if (m_sel < 0) {
+			if (onButtons && !searching) m_bar = m_tab;
+			else if (m_sel < 0) {
 				if (m_vis.empty()) return 1;
 				m_sel = 0;
 			} else if (m_sel + 1 < int(m_vis.size())) {
@@ -490,14 +499,30 @@ namespace Notes
 		case kLeft:
 		case kRight: {
 			const int d = a_key == kLeft ? -1 : 1;
-			if (m_sel < 0) {
-				m_button = (m_button + d + nButtons) % nButtons;
-			} else if (m_search.text.empty()) {
+			if (onButtons) {
+				if (d < 0 && m_bar == kBarNew) {
+					if (searching) return 1;
+					m_bar = m_tab;
+				} else if (d > 0 && m_bar + 1 == kBarCount) return 1;
+				else m_bar += d;
+			} else if (m_sel < 0) {
+				if (d > 0 && m_bar + 1 == kBarNew) m_bar = kBarNew;
+				else if (d < 0 && m_bar == 0) return 1;
+				else {
+					m_bar += d;
+					m_tab = m_bar;
+					m_top = 0;
+					Rebuild();
+				}
+			} else if (!searching) {
 				m_tab = (m_tab + d + 4) % 4;
 				m_sel = 0;
 				m_top = 0;
 				Rebuild();
-				if (m_vis.empty()) m_sel = -1;
+				if (m_vis.empty()) {
+					m_sel = -1;
+					m_bar = m_tab;
+				}
 			}
 			break;
 		}
@@ -506,16 +531,22 @@ namespace Notes
 				OpenEntry(m_entries[std::size_t(m_vis[std::size_t(m_sel)])].id);
 				return 1;
 			}
-			if (m_button == kButtonNew) {
+			if (m_bar < kBarNew) {
+				// on a tab: into its list
+				if (m_vis.empty()) return 1;
+				m_sel = 0;
+				break;
+			}
+			if (m_bar == kBarNew) {
 				StartEdit(NewEntry(), true, kFieldTitle);
 				return 1;
 			}
-			if (m_button == kButtonQuick) {
+			if (m_bar == kBarQuick) {
 				m_quickSel = 0;
 				Go(View::kQuick);
 				return 1;
 			}
-			if (m_button == kButtonSearch) {
+			if (m_bar == kBarSearch) {
 				StartTyping(kFieldSearch);
 				Show();
 				return 1;
@@ -542,7 +573,7 @@ namespace Notes
 	{
 		m_readId = a_id;
 		m_scroll = 0;
-		m_action = -1;
+		m_action = 0;
 		// the list keeps it selected
 		for (int k = 0; k < int(m_vis.size()); ++k)
 			if (m_entries[std::size_t(m_vis[std::size_t(k)])].id == a_id) m_sel = k;
@@ -560,39 +591,29 @@ namespace Notes
 			return 1;
 		}
 		const int nActions = 3;
-		if (m_action >= 0) {
-			switch (a_key) {
-			case kUp: m_action = (m_action + nActions - 1) % nActions; break;
-			case kDown: m_action = (m_action + 1) % nActions; break;
-			case kBack: m_action = -1; break;
-			case kEnter:
-				if (m_action == 0) {
-					m_action = -1;
-					StartEdit(*e, false, kFieldText);
-					return 1;
-				}
-				if (m_action == 1) {
-					Entry c = *e;
-					c.pinned = !c.pinned;
-					Put(c);
-					Rebuild();
-				} else {
-					m_host.Dialog("delete", T("Eintrag löschen?", "Delete entry?"), Shorten(e->title, 60), T("Löschen", "Delete"), T("Abbrechen", "Cancel"));
-					return 1;
-				}
-				break;
-			default: return 1;
-			}
-			Show();
-			return 1;
-		}
+		if (m_action < 0) m_action = 0;
+		// lines of the text and the lines that fit
+		int w = 0, h = 0;
+		m_host.CanvasSize(w, h);
+		const ReadMetrics rm = ReadLayout(w, h);
+		const Canvas      measure(1, 1);
+		const int         nLines = int(WrapLines(measure, e->text, rm.px, rm.textW).size());
+		const int         maxScroll = std::max(0, nLines - rm.lines);
+		const int         page = std::max(1, rm.lines - 1);
 		switch (a_key) {
-		case kUp:
-			if (m_scroll > 0) --m_scroll;
-			break;
-		case kDown: ++m_scroll; break;  // clamped when drawn
+		case kUp: m_action = (m_action + nActions - 1) % nActions; break;
+		case kDown: m_action = (m_action + 1) % nActions; break;
 		case kLeft:
 		case kRight: {
+			// a long text turns its pages first, then the previous / next entry
+			if (a_key == kLeft && m_scroll > 0) {
+				m_scroll = std::max(0, m_scroll - page);
+				break;
+			}
+			if (a_key == kRight && m_scroll < maxScroll) {
+				m_scroll = std::min(maxScroll, m_scroll + page);
+				break;
+			}
 			int k = -1;
 			for (int i = 0; i < int(m_vis.size()); ++i)
 				if (m_entries[std::size_t(m_vis[std::size_t(i)])].id == m_readId) k = i;
@@ -604,18 +625,23 @@ namespace Notes
 			ScrollList();
 			break;
 		}
-		case kEnter: m_action = 0; break;
+		case kEnter:
+			if (m_action == 0) {
+				StartEdit(*e, false, kFieldText);
+				return 1;
+			}
+			if (m_action == 1) {
+				Entry c = *e;
+				c.pinned = !c.pinned;
+				Put(c);
+				Rebuild();
+			} else {
+				m_host.Dialog("delete", T("Eintrag löschen?", "Delete entry?"), Shorten(e->title, 60), T("Löschen", "Delete"), T("Abbrechen", "Cancel"));
+				return 1;
+			}
+			break;
 		case kBack: Go(View::kList); return 1;
 		default: return 0;
-		}
-		// keep the scroll inside the text
-		{
-			int w = 0, h = 0;
-			m_host.CanvasSize(w, h);
-			const ReadMetrics rm = ReadLayout(w, h);
-			const Canvas      measure(1, 1);
-			const int         n = int(WrapLines(measure, e->text, rm.px, rm.textW).size());
-			m_scroll = std::clamp(m_scroll, 0, std::max(0, n - rm.lines));
 		}
 		Show();
 		return 1;
@@ -1086,7 +1112,8 @@ namespace Notes
 			s.searchTyping = m_typing && m_typingField == kFieldSearch;
 			s.searchCursor = m_search.cursor;
 			s.buttons = { T("+ Neu", "+ New"), T("Schnellnotiz", "Quick note"), T("Suchen", "Search"), T("Einstellungen", "Settings") };
-			s.button = m_button;
+			s.buttonIcons = { 0, 0, 0xE721, 0xE713 };  // Search, Settings (Segoe Fluent Icons)
+			s.bar = m_sel < 0 ? m_bar : -1;
 			s.top = m_top;
 			int64_t day = -1;
 			int     selRow = -1;
@@ -1125,13 +1152,23 @@ namespace Notes
 				if (Future(e)) s.previewText = T("Geschrieben nach dem geladenen Spielstand.\n", "Written after the loaded save.\n") + s.previewText;
 				s.previewColor = BadgeFor(e.cat, e.source, de).color;
 			} else {
-				static const char* const hintDe[] = { "Neuer Eintrag: Titel, Kategorie und Text. Ort und Datum im Spiel kommen von selbst dazu.",
-					"Schnellnotiz: eine Vorlage wählen und gleich losschreiben.", "Suchen: in Titeln, Texten und Orten.",
-					"Einstellungen: Sprache, Bildschirmtastatur, Auto-Log." };
-				static const char* const hintEn[] = { "New entry: title, category and text. The place and the game's date are added for you.",
-					"Quick note: pick a template and start writing.", "Search: in titles, texts and places.", "Settings: language, on-screen keyboard, auto log." };
-				s.previewTitle = m_button == kButtonNew ? T("Neuer Eintrag", "New entry") : s.buttons[std::size_t(m_button)];
-				s.previewText = de ? hintDe[m_button] : hintEn[m_button];
+				static const char* const hintDe[] = { "Titel, Kategorie und Text. Ort und Datum im Spiel kommen von selbst dazu.",
+					"Eine Vorlage wählen und gleich losschreiben.", "In Titeln, Texten und Orten.",
+					"Sprache, Bildschirmtastatur, Auto-Log." };
+				static const char* const hintEn[] = { "Title, category and text. The place and the game's date are added for you.",
+					"Pick a template and start writing.", "In titles, texts and places.", "Language, on-screen keyboard, auto log." };
+				if (m_bar >= kBarNew) {
+					const int b = m_bar - kBarNew;
+					s.previewTitle = b == 0 ? T("Neuer Eintrag", "New entry") : s.buttons[std::size_t(b)];
+					s.previewText = de ? hintDe[b] : hintEn[b];
+				} else {
+					static const char* const tabDe[] = { "Alle Einträge, die neuesten oben.", "Nur deine eigenen Notizen.",
+						"Nur die automatischen Einträge: Missionen, Orte, Stufen, Fotos.", "Nur angeheftete Einträge." };
+					static const char* const tabEn[] = { "All entries, newest first.", "Only your own notes.",
+						"Only the automatic entries: missions, places, levels, photos.", "Only pinned entries." };
+					s.previewTitle = s.tabs[std::size_t(m_tab)] + "  \xC2\xB7  " + std::to_string(m_vis.size());
+					s.previewText = de ? tabDe[m_tab] : tabEn[m_tab];
+				}
 			}
 			s.empty = !m_search.text.empty() ? T("Nichts gefunden.", "Nothing found.")
 			          : m_tab == 0           ? T("Noch keine Einträge. Mit \xE2\x86\x91 zu „Neuer Eintrag“.", "No entries yet. Press \xE2\x86\x91 for \"New entry\".")
@@ -1140,8 +1177,12 @@ namespace Notes
 				s.prompts = { { "Enter", T("Fertig", "Done") }, { back, T("Löschen", "Delete") } };
 				if (m_osk) s.prompts = { { "A", T("Tippen", "Type") }, { "X", T("Löschen", "Delete") }, { "B", T("Fertig", "Done") } };
 			} else if (m_sel < 0) {
-				s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Wählen", "Select") }, { "\xE2\x86\x93", T("Liste", "List") }, { "Enter", "OK" },
-					{ back, T("Zurück", "Back") } };
+				if (m_bar < kBarNew)
+					s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Filter", "Filter") }, { "\xE2\x86\x91", T("Knöpfe", "Buttons") },
+						{ "\xE2\x86\x93", T("Liste", "List") }, { back, T("Zurück", "Back") } };
+				else
+					s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Wählen", "Select") }, { "\xE2\x86\x93", m_search.text.empty() ? T("Filter", "Filter") : T("Liste", "List") },
+						{ "Enter", "OK" }, { back, T("Zurück", "Back") } };
 			} else {
 				s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Filter", "Filter") }, { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") },
 					{ "Enter", T("Öffnen", "Open") }, { back, !m_search.text.empty() ? T("Suche aus", "Clear search") : T("Zurück", "Back") } };
@@ -1182,11 +1223,13 @@ namespace Notes
 			s.action = m_action;
 			s.color = BadgeFor(e->cat, e->source, de).color;
 			if (Future(*e)) s.note = T("Geschrieben nach dem geladenen Spielstand", "Written after the loaded save");
-			if (m_action >= 0)
-				s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") }, { "Enter", "OK" }, { back, T("Schließen", "Close") } };
-			else
-				s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Scrollen", "Scroll") }, { "\xE2\x86\x90\xE2\x86\x92", T("Voriger / nächster", "Previous / next") },
-					{ "Enter", T("Aktionen", "Actions") }, { back, T("Liste", "List") } };
+			{
+				const ReadMetrics rm = ReadLayout(w, h);
+				const Canvas      measure(1, 1);
+				const bool        longText = int(WrapLines(measure, s.text, rm.px, rm.textW).size()) > rm.lines;
+				s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Aktion", "Action") }, { "Enter", "OK" },
+					{ "\xE2\x86\x90\xE2\x86\x92", longText ? T("Blättern", "Turn page") : T("Voriger / nächster", "Previous / next") }, { back, T("Liste", "List") } };
+			}
 			draw = [s, w, h]() { return DrawRead(s, w, h); };
 			break;
 		}

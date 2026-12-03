@@ -21,7 +21,7 @@
 namespace Notes
 {
 	inline constexpr const char* kAppId = "commanderj.notes";
-	inline constexpr const char* kVersion = "0.1.0";
+	inline constexpr const char* kVersion = "0.1.1";
 	inline constexpr int         kMaxEntries = 950;  // the phone keeps at most 1000 values per app and character
 
 	// the phone's event numbers and keys (StarPhoneAPI.h)
@@ -115,8 +115,8 @@ namespace Notes
 		const std::string&        EditText() const { return m_text.text; }
 		int64_t                   ReadId() const { return m_readId; }
 		int                       VisibleCount() const { return int(m_vis.size()); }
-		int                       ListSelection() const { return m_sel; }  // -1: the buttons
-		int                       ListButton() const { return m_button; }
+		int                       ListSelection() const { return m_sel; }  // -1: the top bar
+		int                       ListBar() const { return m_bar; }  // 0..3 tabs, 4..7 buttons
 
 	private:
 		bool German() const;
@@ -174,7 +174,7 @@ namespace Notes
 		int64_t            m_nextId = 1;
 
 		// list
-		int              m_tab = 0, m_sel = 0, m_button = 0, m_top = 0;
+		int              m_tab = 0, m_sel = 0, m_bar = 0, m_top = 0;
 		std::vector<int> m_vis;  // indices into m_entries shown
 		Field            m_search;
 		bool             m_searching = false;
