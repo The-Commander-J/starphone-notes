@@ -1,0 +1,59 @@
+name: seat
+
+on:
+  push:
+    paths:
+      - "seat/**"
+      - ".github/workflows/seat.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: seat
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: "latest"
+
+      - name: config
+        run: xmake config -y --mode=releasedbg --toolchain=msvc
+
+      - name: test
+        shell: pwsh
+        run: |
+          xmake build -y PoseTest
+          $exe = Get-ChildItem build -Recurse -Filter PoseTest.exe | Select-Object -First 1
+          & $exe.FullName
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: build
+        run: xmake build -y -vD StarPhoneSeat
+
+      - name: package
+        shell: pwsh
+        run: |
+          $root = "out/Data/SFSE/Plugins"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Get-ChildItem build -Recurse -Include StarPhoneSeat.dll,StarPhoneSeat.pdb | Copy-Item -Destination $root
+          Copy-Item StarPhoneSeat.ini -Destination $root
+          Copy-Item README.md -Destination out
+          Get-ChildItem -Recurse out
+
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: StarPhoneSeat
+          path: seat/out
+          retention-days: 3

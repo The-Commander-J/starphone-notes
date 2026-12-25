@@ -1,0 +1,205 @@
+#pragma once
+// Pose math for the seated arm pose: no game headers, also built by test/pose_test.cpp.
+// Derived from tuner.cpp of StarPhone Pro Max (github.com/Stevenzsc/starfield-phone, GPL-3.0).
+
+#include <array>
+#include <cmath>
+#include <initializer_list>
+#include <istream>
+#include <locale>
+#include <ostream>
+#include <string>
+
+namespace Pose
+{
+	using Vec = std::array<float, 3>;
+	using Mat = std::array<std::array<float, 3>, 3>;
+
+	constexpr Mat kIdentity{ { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } };
+
+	// a transform as the game keeps it in memory (NiTransform and the skeleton's pose arrays): rows of 4, 0x40 bytes
+	struct Node
+	{
+		float rot[3][4];
+		float trans[3];
+		float scale;
+	};
+	static_assert(sizeof(Node) == 0x40);
+
+	// what the pose adds to one bone
+	struct Offset
+	{
+		Mat rot = kIdentity;
+		Vec trans{ 0, 0, 0 };
+	};
+
+	constexpr int kBones = 4;  // 0 clavicle, 1 upper arm, 2 forearm, 3 wrist
+	using ArmPose = std::array<Offset, kBones>;
+
+	inline Mat Mul(const Mat& a, const Mat& b)
+	{
+		Mat r{};
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+		return r;
+	}
+	inline Vec Mul(const Mat& a, const Vec& v)
+	{
+		return { a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2], a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+			a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2] };
+	}
+	inline Mat Transpose(const Mat& a)
+	{
+		Mat r{};
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) r[i][j] = a[j][i];
+		return r;
+	}
+	inline float Dot(const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+	inline Vec   Cross(const Vec& a, const Vec& b) { return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] }; }
+	inline Vec   Scale(const Vec& a, float s) { return { a[0] * s, a[1] * s, a[2] * s }; }
+	inline Vec   Add(const Vec& a, const Vec& b) { return { a[0] + b[0], a[1] + b[1], a[2] + b[2] }; }
+	inline Vec   Sub(const Vec& a, const Vec& b) { return { a[0] - b[0], a[1] - b[1], a[2] - b[2] }; }
+	inline Vec   Norm(const Vec& a)
+	{
+		const float l = std::sqrt(Dot(a, a));
+		return l > 1e-6F ? Scale(a, 1.0F / l) : Vec{ 0, 0, 0 };
+	}
+
+	inline Mat AxisAngle(int a_axis, float a_rad)
+	{
+		const float c = std::cos(a_rad), s = std::sin(a_rad);
+		Mat         r = kIdentity;
+		const int   i = (a_axis + 1) % 3, j = (a_axis + 2) % 3;
+		r[i][i] = c, r[i][j] = -s;
+		r[j][i] = s, r[j][j] = c;
+		return r;
+	}
+
+	// rows made orthonormal again (blending and many small turns drift)
+	inline Mat Orthonormal(const Mat& a)
+	{
+		const Vec x = Norm(a[0]);
+		const Vec y = Norm(Sub(a[1], Scale(x, Dot(x, a[1]))));
+		return { x, y, Cross(x, y) };
+	}
+
+	inline Mat RotOf(const Node& a_n)
+	{
+		Mat r{};
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) r[i][j] = a_n.rot[i][j];
+		return r;
+	}
+	inline void SetRot(Node& a_n, const Mat& a_m)
+	{
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) a_n.rot[i][j] = a_m[i][j];
+	}
+	inline Vec TransOf(const Node& a_n) { return { a_n.trans[0], a_n.trans[1], a_n.trans[2] }; }
+
+	// largest difference of any rotation or translation entry
+	inline float Difference(const Node& a, const Node& b)
+	{
+		float d = 0;
+		for (int i = 0; i < 3; ++i) {
+			for (int j = 0; j < 3; ++j) d = std::fmax(d, std::fabs(a.rot[i][j] - b.rot[i][j]));
+			d = std::fmax(d, std::fabs(a.trans[i] - b.trans[i]));
+		}
+		return d;
+	}
+
+	inline Node WithOffset(const Node& a_anim, const Offset& a_off, float a_weight)
+	{
+		Mat d = a_off.rot;
+		if (a_weight < 1.0F) {
+			for (int i = 0; i < 3; ++i)
+				for (int j = 0; j < 3; ++j) d[i][j] = kIdentity[i][j] + (d[i][j] - kIdentity[i][j]) * a_weight;
+			d = Orthonormal(d);
+		}
+		Node out = a_anim;
+		SetRot(out, Mul(RotOf(a_anim), d));
+		for (int i = 0; i < 3; ++i) out.trans[i] += a_off.trans[i] * a_weight;
+		return out;
+	}
+
+	// world transform of a child: world = local * parent (the game's convention, measured by the phone's author)
+	inline void ComposeWorld(const Node& a_parent, const Node& a_local, Node& a_out)
+	{
+		const Mat pr = RotOf(a_parent), r = Mul(RotOf(a_local), pr);
+		const Vec t = Add(TransOf(a_parent), Mul(Transpose(pr), Scale(TransOf(a_local), a_parent.scale)));
+		const float scale = a_parent.scale * a_local.scale;
+		SetRot(a_out, r);
+		for (int i = 0; i < 3; ++i) a_out.trans[i] = t[i];
+		a_out.scale = scale;
+	}
+
+	// One bone's transform in one place of the game's memory. The game keeps several copies of it (source node, pose
+	// array, node), and may or may not refill each of them in a frame. The animation's own value is remembered, so the
+	// offset is never added twice and can be taken out again.
+	struct Track
+	{
+		Node anim{};
+		Node written{};
+		bool have = false;
+
+		bool Holds(const Node& a_n) const { return have && Difference(a_n, written) < 1e-6F; }
+	};
+
+	// a_from: tracks this copy may have been filled from (they already carry the offset)
+	inline void Apply(Node& a_node, Track& a_track, std::initializer_list<const Track*> a_from, const Offset& a_off, float a_weight)
+	{
+		Node base = a_node;
+		if (a_track.Holds(a_node)) {
+			base = a_track.anim;
+		} else {
+			for (const auto* f : a_from) {
+				if (f->Holds(a_node)) {
+					base = f->anim;
+					break;
+				}
+			}
+		}
+		if (a_weight <= 0.0F) {
+			if (Difference(base, a_node) > 0.0F) a_node = base;
+			a_track.have = false;
+			return;
+		}
+		a_track.anim = base;
+		a_track.written = WithOffset(base, a_off, a_weight);
+		a_track.have = true;
+		a_node = a_track.written;
+	}
+
+	inline void Save(std::ostream& a_out, const ArmPose& a_pose)
+	{
+		a_out.imbue(std::locale::classic());
+		a_out.precision(8);
+		for (int b = 0; b < kBones; ++b) {
+			a_out << "bone " << b;
+			for (const auto& row : a_pose[b].rot)
+				for (float v : row) a_out << ' ' << v;
+			for (float v : a_pose[b].trans) a_out << ' ' << v;
+			a_out << '\n';
+		}
+	}
+
+	// all four bones or nothing
+	inline bool Load(std::istream& a_in, ArmPose& a_pose)
+	{
+		a_in.imbue(std::locale::classic());
+		ArmPose     p;
+		std::string tag;
+		for (int b = 0; b < kBones; ++b) {
+			int n = -1;
+			if (!(a_in >> tag >> n) || tag != "bone" || n != b) return false;
+			for (auto& row : p[b].rot)
+				for (float& v : row) a_in >> v;
+			for (float& v : p[b].trans) a_in >> v;
+			if (!a_in) return false;
+			p[b].rot = Orthonormal(p[b].rot);
+		}
+		a_pose = p;
+		return true;
+	}
+}

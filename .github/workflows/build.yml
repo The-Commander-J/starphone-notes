@@ -2,6 +2,9 @@ name: build
 
 on:
   push:
+    paths-ignore:
+      - "seat/**"
+      - ".github/workflows/seat.yml"
   pull_request:
   workflow_dispatch:
 
