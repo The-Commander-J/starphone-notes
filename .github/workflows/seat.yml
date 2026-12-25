@@ -28,18 +28,18 @@ jobs:
           xmake-version: "latest"
 
       - name: config
-        run: xmake config -y --mode=releasedbg --toolchain=msvc
+        run: xmake config -P . -y --mode=releasedbg --toolchain=msvc
 
       - name: test
         shell: pwsh
         run: |
-          xmake build -y PoseTest
+          xmake build -P . -y PoseTest
           $exe = Get-ChildItem build -Recurse -Filter PoseTest.exe | Select-Object -First 1
           & $exe.FullName
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: build
-        run: xmake build -y -vD StarPhoneSeat
+        run: xmake build -P . -y -vD StarPhoneSeat
 
       - name: package
         shell: pwsh
