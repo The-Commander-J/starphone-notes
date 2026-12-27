@@ -381,6 +381,7 @@ namespace
 	// gets the pose now, each in the update of its own pose component (BGSModelNode, skeleton node +0x180), which is where
 	// StarPhone found that a change reaches the picture. Component pointers are only used inside their own update.
 
+	constexpr float kMoveStep = 0.01F;  // metres
 	constexpr int   kTurnStep = 2;      // degrees
 	constexpr float kNear = 3.0F;       // a skeleton further away than this from the eyes is somebody else's
 
@@ -780,11 +781,13 @@ namespace
 
 	void PlainTick(bool a_out)
 	{
+		static Clock::time_point since{};  // taken out
+		static bool              was = false;
+		if (a_out && !was) since = Clock::now();
+		was = a_out;
 		if (!a_out && g_weight <= 0.0F && !g_armLive) return;
 		const RE::NiPointer<RE::NiAVObject> roots[] = { Root(), FirstPerson3D(), Body3D() };
 		const auto                          now = Clock::now();
-		static Clock::time_point            since{};  // taken out
-		if (!a_out) since = now;
 		std::lock_guard lk(g_armLock);
 		g_aimSeated = g_now.Seated();
 		for (std::size_t i = 0; i < std::size(roots); ++i) {
