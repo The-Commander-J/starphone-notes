@@ -25,49 +25,81 @@ static Node Make(int a_axis, float a_rad, Vec a_t)
 	return n;
 }
 
-// A made-up game that ties camera and skeleton together in one of three ways; the eyes rise 0.45 m with the phone out.
-static void SimulateSeat(Eyes::Way a_way, float a_fps, float a_raise)
+// A made-up seat: the eyes rise 0.39 m while the phone is out.
+static void SimulateSeat(float a_fps, float a_raise)
 {
 	Eyes::Level level;
 	const float dt = 1.0F / a_fps;
-	float       rise = 0, camera = 1.1F, root = 0, weight = 0, highest = 0;
+	float       rise = 0, eyes = 0, weight = 0, highest = 0;
 	const auto  run = [&](float a_seconds, bool a_phone) {
 		for (float t = 0; t < a_seconds; t += dt) {
-			rise = std::clamp(rise + (a_phone ? dt : -dt) / 0.6F * 0.45F, 0.0F, 0.45F);
+			rise = std::clamp(rise + (a_phone ? dt : -dt) / 0.4F * 0.39F, 0.0F, 0.39F);
 			weight = std::clamp(weight + (a_phone || rise > 0.0F ? dt / 0.1F : -dt / 0.35F), 0.0F, 1.0F);
-			// what the last frame's drops did to this one
-			const float down = level.CameraDrop(), rootDown = level.RootDrop();
-			const float raw = 1.1F + rise - (a_way == Eyes::Way::kRoot ? rootDown : 0.0F);
-			root = -rootDown - (a_way == Eyes::Way::kCamera ? down : 0.0F);
-			camera = raw - down;
-			highest = std::max(highest, camera);
+			eyes = 1.28F + rise - level.Drop();
+			highest = std::max(highest, eyes);
 			Eyes::Input in;
-			in.phone = a_phone, in.seated = true, in.haveRoot = true;
-			in.weight = weight, in.raise = a_raise, in.camera = raw, in.root = root, in.dt = dt;
+			in.phone = a_phone, in.seated = true, in.weight = weight, in.raise = a_raise, in.eyes = 1.28F + rise, in.dt = dt;
 			level.Update(in);
 		}
 	};
 	run(1.0F, false);
-	CHECK(level.HaveSeat() && std::fabs(level.Seat() - 1.1F) < 1e-3F);
-	run(1.5F, true);
-	if (a_way != Eyes::Way::kRoot) CHECK(std::fabs(camera - 1.1F - a_raise) < 0.01F);
-	run(5.0F, true);
-	CHECK(level.Decided() && level.GetWay() == a_way);
-	CHECK(std::fabs(camera - 1.1F - a_raise) < 0.005F);          // the eyes are where they were in the seat
-	CHECK(std::fabs(root + 0.45F - a_raise) < 0.005F);           // and the arms went down with them
-	CHECK(highest < 1.1F + std::max(0.0F, a_raise) + 0.08F);
+	CHECK(level.HaveSeat() && std::fabs(level.Seat() - 1.28F) < 1e-3F);
+	run(2.0F, true);
+	CHECK(std::fabs(eyes - 1.28F - a_raise) < 0.001F && highest < 1.28F + 0.08F);
 	run(4.0F, false);
-	CHECK(std::fabs(camera - 1.1F) < 0.005F && std::fabs(root) < 0.005F && std::fabs(level.Seat() - 1.1F) < 0.01F);
+	CHECK(std::fabs(eyes - 1.28F) < 0.001F && std::fabs(level.Seat() - 1.28F) < 0.01F);
+	Eyes::Input up;  // stands up: nothing stays behind
+	up.dt = dt;
+	level.Update(up);
+	CHECK(level.Drop() == 0.0F && !level.HaveSeat());
+}
+
+// the arm as it was seen from the eyes while standing comes out the same in a seat, whatever the seated animation does
+static void TakeOverHold()
+{
+	const Node eyeStanding = Make(2, 0.9F, { 100, 50, 11.67F }), eyeSeated = Make(2, -2.1F, { 108, 47, 11.28F });
+	const Node chest = Make(0, 0.4F, { 100, 50.1F, 11.4F }), chestSeated = Make(1, -0.8F, { 108.2F, 47, 11.7F });
+	const Node standing[kBones] = { Make(1, 0.5F, { -0.1F, 0, 0.1F }), Make(0, 1, { 0.2F, 0, 0 }), Make(2, 1.2F, { 0.3F, 0, 0 }), Make(1, 0.3F, { 0.25F, 0, 0 }) };
+	const Node seated[kBones] = { Make(2, 0.1F, { 0.1F, 0, 0 }), Make(1, -1, { 0.2F, 0, 0 }), Make(0, 0.2F, { 0.3F, 0, 0 }), Make(2, -1, { 0.25F, 0, 0 }) };
+	const auto down = [](const Node& a_top, const Node* a_local) {
+		Node w = a_top, n{};
+		for (int b = 0; b < kBones; ++b) ComposeWorld(w, a_local[b], n), w = n;
+		return w;
+	};
+	Hold hold;
+	Node clavicle{};
+	ComposeWorld(chest, standing[0], clavicle);
+	hold.bone = { LocalOf(eyeStanding, clavicle), standing[1], standing[2], standing[3] };
+	hold.have = true;
+
+	std::stringstream file;
+	Save(file, ArmPose{});
+	Save(file, hold);
+	ArmPose none;
+	Hold    loaded;
+	CHECK(Load(file, none) && Load(file, loaded) && loaded.have);
+
+	Node target[kBones], local[kBones], want{};
+	ComposeWorld(eyeSeated, loaded.bone[0], want);
+	target[0] = LocalOf(chestSeated, want);
+	for (int b = 1; b < kBones; ++b) target[b] = loaded.bone[b];
+	for (int b = 0; b < kBones; ++b) {
+		Track t;
+		local[b] = seated[b];
+		Apply(local[b], t, {}, Offset{}, 0.5F, &target[b]);
+		Apply(local[b], t, {}, Offset{}, 1.0F, &target[b]);
+	}
+	const Node handStanding = LocalOf(eyeStanding, down(chest, standing)), handSeated = LocalOf(eyeSeated, down(chestSeated, local));
+	CHECK(Difference(handStanding, handSeated) < 1e-4F);
 }
 
 int main()
 {
-	for (const auto way : { Eyes::Way::kCamera, Eyes::Way::kBoth, Eyes::Way::kRoot }) {
-		for (const float fps : { 30.0F, 60.0F }) {
-			SimulateSeat(way, fps, 0.0F);
-			SimulateSeat(way, fps, -0.1F);
-		}
+	for (const float fps : { 30.0F, 60.0F }) {
+		SimulateSeat(fps, 0.0F);
+		SimulateSeat(fps, -0.1F);
 	}
+	TakeOverHold();
 	Offset off;
 	off.rot = Mul(AxisAngle(0, 0.3F), AxisAngle(2, -0.2F));
 	off.trans = { 0.01F, -0.05F, 0.02F };

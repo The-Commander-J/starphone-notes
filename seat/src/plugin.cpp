@@ -34,7 +34,7 @@ namespace
 	using Pose::Node;
 	using Pose::Vec;
 
-	constexpr const char* kStoreKey = "pose";  // in the phone's store, per character
+	constexpr const char* kStoreKey = "seat";  // in the phone's store, per character
 	constexpr const char* kRootName = "PhoneAnimObjectRoot";  // the phone's model root
 
 	enum class Mode
@@ -224,11 +224,9 @@ namespace
 
 	using Update3D_t = void (*)(void*, float, void*, void*, char, char, std::uint8_t);
 	Update3D_t                    g_update3DOrig = nullptr;
+	void                          LowerCamera();
 	std::mutex                    g_rootLock;
 	RE::NiPointer<RE::NiAVObject> g_root;
-	Pose::Track                   g_rootTrack;
-	std::atomic<float>            g_rootDrop{ 0 };  // metres, from the task
-	std::atomic<float>            g_rootZ{ 0 };     // the root as drawn
 	std::atomic_uint32_t          g_rootUpdates{ 0 };
 
 	bool InGameImage(std::uintptr_t a_addr)
@@ -278,16 +276,13 @@ namespace
 			std::lock_guard lk(g_rootLock);
 			if (root != g_root.get()) {
 				g_root = RE::NiPointer<RE::NiAVObject>(root);
-				g_rootTrack = {};
 				REX::INFO("root: '{}' below '{}'", NameOf(root), root->parent ? NameOf(root->parent) : "nothing");
 			}
-			const float drop = g_rootDrop;
-			Pose::Apply(AsNode(root->local), g_rootTrack, {}, Down(root, drop), drop != 0.0F ? 1.0F : 0.0F);
 		}
 		g_update3DOrig(a_actor, a_dt, a_root, a_camera, a_first, a_flag, a_7);
 		if (root) {
-			g_rootZ = root->world.translate.z;
 			++g_rootUpdates;
+			LowerCamera();
 		}
 	}
 
@@ -298,56 +293,68 @@ namespace
 	}
 
 	// ---- the eyes ----
-	// The camera is moved after the 1st-person state (vtable slot 12) and the camera itself (slot 3) made their update.
-	// Both ends do the same; the second one finds the first one's work and leaves it.
+	// The picture is drawn through the NiCamera below the camera's root. Its world transform is made again from
+	// local * parent after the camera's update, so only its own local transform is changed: anything written to a world
+	// transform, or to the root (as 0.3.0 did), does not last until the picture. Measured by the author of
+	// starfield-headtracking (itsloopyo, MIT) for this version.
 
 	std::mutex         g_cameraLock;
 	const void*        g_cameraNode = nullptr;
-	Pose::Track        g_cameraLocal, g_cameraWorld;
+	Pose::Track        g_cameraLocal;
 	std::atomic<float> g_cameraDrop{ 0 };  // metres, from the task
-	std::atomic<float> g_cameraZ{ 0 };     // the game's own height of the camera, without the drop
-	std::atomic_bool   g_cameraSeen{ false };
+
+	RE::NiAVObject* DrawnCamera()
+	{
+		auto* root = CameraRoot();
+		if (!root) return nullptr;
+		static const auto vtbl = RE::VTABLE::NiCamera[0].address();
+		std::uint16_t     count = 0;
+		auto* const*      kids = Children(root, count);
+		for (std::uint16_t i = 0; kids && i < count && i < 16; ++i) {
+			if (kids[i] && *reinterpret_cast<const std::uintptr_t*>(kids[i]) == vtbl) return kids[i];
+		}
+		return nullptr;
+	}
 
 	void LowerCamera()
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
-		auto* node = CameraRoot();
-		if (g_worldGone || !cam || !node || !cam->currentState) return;
+		if (g_worldGone || !cam || !cam->currentState) return;
 		std::lock_guard lk(g_cameraLock);
-		if (node != g_cameraNode || !cam->QCameraEquals(RE::CameraState::kFirstPerson)) {
+		auto* node = DrawnCamera();
+		if (!node) return;
+		if (node != g_cameraNode) {
 			g_cameraNode = node;
-			g_cameraLocal = g_cameraWorld = {};
+			g_cameraLocal = {};
 		}
-		Node&       world = AsNode(node->world);
-		const bool  had = g_cameraWorld.have;
 		const float drop = cam->QCameraEquals(RE::CameraState::kFirstPerson) ? g_cameraDrop.load() : 0.0F;
-		const float weight = drop != 0.0F ? 1.0F : 0.0F;
-		g_cameraZ = g_cameraWorld.Holds(world) ? g_cameraWorld.anim.trans[2] : world.trans[2];
-		g_cameraSeen = true;
-		if (!had && weight == 0.0F) return;
-		Pose::Offset down;
-		down.trans = { 0, 0, -drop };
-		Pose::Apply(world, g_cameraWorld, {}, down, weight);
-		Pose::Apply(AsNode(node->local), g_cameraLocal, {}, Down(node, drop), weight);
-		std::uint16_t count = 0;
-		auto* const*  kids = Children(node, count);
-		for (std::uint16_t i = 0; kids && i < count && i < 16; ++i) {
-			if (kids[i]) Pose::ComposeWorld(world, AsNode(kids[i]->local), AsNode(kids[i]->world));
-		}
+		Pose::Apply(AsNode(node->local), g_cameraLocal, {}, Down(node, drop), drop != 0.0F ? 1.0F : 0.0F);
+	}
+
+	// Where the renderer's own copy of the camera is, for the log: whether a change reaches the picture is seen there.
+	// Address and layout from starfield-headtracking as well, for this one build only.
+	bool RenderedEye(Vec& a_eye)
+	{
+		static const auto base = reinterpret_cast<std::uintptr_t>(REX::W32::GetModuleHandleW(nullptr));
+		static const auto header = base + ReadAt<std::uint32_t>(base + 0x3C);
+		static const bool known = ReadAt<std::uint32_t>(header + 0x08) == 0x6A1E0C18 && ReadAt<std::uint32_t>(header + 0x50) == 0x089C2000;
+		const auto*       camera = DrawnCamera();
+		if (!known || !camera) return false;
+		const auto handle = ReadAt<std::uint32_t>(reinterpret_cast<std::uintptr_t>(camera) + 0x130) & 0xFFFFFF;
+		const auto manager = ReadPtr(ReadPtr(base + 0x59750D0) + 0x108);
+		const auto indices = manager ? ReadPtr(manager + 0x2C8) : 0;
+		const auto data = manager ? ReadPtr(manager + 0x3C8) : 0;
+		if (handle == 0xFFFFFF || !indices || !data) return false;
+		const auto index = ReadAt<std::uint32_t>(indices + std::uintptr_t(handle) * 4);
+		return SafeCopy(reinterpret_cast<const void*>(data + std::uintptr_t(index) * 0xA0), &a_eye, sizeof(a_eye));
 	}
 
 	using ViewUpdate_t = std::uintptr_t (*)(void*, void*, void*, void*);
-	ViewUpdate_t g_stateOrig = nullptr, g_cameraOrig = nullptr;
+	ViewUpdate_t g_stateOrig = nullptr;
 
 	std::uintptr_t State_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
 	{
 		const auto r = g_stateOrig(a_1, a_2, a_3, a_4);
-		LowerCamera();
-		return r;
-	}
-	std::uintptr_t Camera_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
-	{
-		const auto r = g_cameraOrig(a_1, a_2, a_3, a_4);
 		LowerCamera();
 		return r;
 	}
@@ -440,6 +447,9 @@ namespace
 	std::mutex              g_armLock;  // everything below; the hooks run on job threads
 	Arm                     g_arm;
 	Pose::ArmPose           g_pose;
+	Pose::Hold              g_hold;               // how the arm holds the phone while standing
+	Node                    g_target[Pose::kBones]{};  // the same for the seat as it is now
+	bool                    g_haveTarget = false;
 	float                   g_weight = 0;
 	std::atomic_bool        g_armLive{ false };
 	std::atomic_uint32_t    g_animUpdates{ 0 }, g_poseUpdates{ 0 };
@@ -449,11 +459,13 @@ namespace
 		return std::ranges::all_of(g_arm.index, [](int i) { return i >= 0; });
 	}
 
+	const Node* TargetOf(int a_bone) { return g_haveTarget ? &g_target[a_bone] : nullptr; }
+
 	void ApplyNodes()
 	{
 		for (int b = 0; b < Pose::kBones; ++b) {
 			if (g_arm.bone[b]) {
-				Pose::Apply(AsNode(g_arm.bone[b]->local), g_arm.nodeTrack[b], { &g_arm.sourceTrack[b], &g_arm.arrayTrack[b] }, g_pose[b], g_weight);
+				Pose::Apply(AsNode(g_arm.bone[b]->local), g_arm.nodeTrack[b], { &g_arm.sourceTrack[b], &g_arm.arrayTrack[b] }, g_pose[b], g_weight, TargetOf(b));
 			}
 		}
 	}
@@ -532,7 +544,7 @@ namespace
 		if (!g_arm.indexed) FindIndices(a.count);
 		if (!Indexed()) return;
 		for (int b = 0; b < Pose::kBones; ++b) {
-			Pose::Apply(a.local[g_arm.index[b]], g_arm.arrayTrack[b], { &g_arm.sourceTrack[b], &g_arm.nodeTrack[b] }, g_pose[b], g_weight);
+			Pose::Apply(a.local[g_arm.index[b]], g_arm.arrayTrack[b], { &g_arm.sourceTrack[b], &g_arm.nodeTrack[b] }, g_pose[b], g_weight, TargetOf(b));
 		}
 	}
 
@@ -566,7 +578,7 @@ namespace
 				for (int b = 0; b < Pose::kBones; ++b) {
 					if (g_arm.index[b] != i) continue;
 					Pose::Track t = g_arm.arrayTrack[b];
-					Pose::Apply(local, t, { &g_arm.sourceTrack[b], &g_arm.nodeTrack[b] }, g_pose[b], g_weight);
+					Pose::Apply(local, t, { &g_arm.sourceTrack[b], &g_arm.nodeTrack[b] }, g_pose[b], g_weight, TargetOf(b));
 				}
 				Pose::ComposeWorld(a.model[parent[i]], local, a.model[i]);
 			}
@@ -671,7 +683,7 @@ namespace
 		++g_animUpdates;
 		std::lock_guard lk(g_armLock);
 		for (int b = 0; b < Pose::kBones; ++b) {
-			if (g_arm.source[b]) Pose::Apply(AsNode(g_arm.source[b]->local), g_arm.sourceTrack[b], {}, g_pose[b], g_weight);
+			if (g_arm.source[b]) Pose::Apply(AsNode(g_arm.source[b]->local), g_arm.sourceTrack[b], {}, g_pose[b], g_weight, TargetOf(b));
 		}
 	}
 
@@ -681,15 +693,55 @@ namespace
 		std::lock_guard lk(g_armLock);
 		g_arm = {};
 		g_weight = 0;
+		g_haveTarget = false;
+	}
+
+	// the bones from the clavicle to the wrist
+	bool ChainOf(RE::NiAVObject* (&a_chain)[Pose::kBones])
+	{
+		auto* n = g_wrist.get();
+		for (int b = Pose::kBones - 1; b >= 0; --b) {
+			if (!n) return false;
+			a_chain[b] = n;
+			n = n->parent;
+		}
+		return a_chain[0]->parent != nullptr;
+	}
+
+	// The arm's bones for the seat: seen from the lowered eyes, everything is where it is while standing.
+	void AimAtHold(RE::NiAVObject* a_clavicle)  // g_armLock held
+	{
+		auto* camera = CameraRoot();
+		if (!g_hold.have || !camera || !g_now.phoneOut || !g_now.Seated()) return;
+		Node eye = AsNode(camera->world), clavicle{};
+		eye.trans[2] -= g_cameraDrop;
+		Pose::ComposeWorld(eye, g_hold.bone[0], clavicle);
+		std::ranges::copy(g_hold.bone, g_target);
+		g_target[0] = Pose::LocalOf(AsNode(a_clavicle->parent->world), clavicle);
+		g_haveTarget = true;
+	}
+
+	// from the task, while the phone is held standing up
+	bool TakeHold()
+	{
+		RE::NiAVObject* chain[Pose::kBones]{};
+		auto*           camera = CameraRoot();
+		if (!camera || !ChainOf(chain)) return false;
+		const Vec d = Pose::Sub(Pose::TransOf(AsNode(chain[3]->world)), Pose::TransOf(AsNode(camera->world)));
+		if (Pose::Dot(d, d) > 1.5F) return false;
+		std::lock_guard lk(g_armLock);
+		g_hold.bone[0] = Pose::LocalOf(AsNode(camera->world), AsNode(chain[0]->world));
+		for (int b = 1; b < Pose::kBones; ++b) g_hold.bone[b] = AsNode(chain[b]->local);
+		g_hold.have = true;
+		REX::INFO("hold: taken over from standing");
+		return true;
 	}
 
 	// from the game's task queue: follow the bones above the hand, then pose the nodes
 	void ArmTick(float a_weight)
 	{
 		RE::NiAVObject* chain[Pose::kBones]{};
-		auto*           n = g_wrist.get();
-		for (int b = Pose::kBones - 1; b >= 0 && n; --b, n = n->parent) chain[b] = n;
-		if (!chain[0] || !chain[0]->parent) return;
+		if (!ChainOf(chain)) return;
 
 		std::lock_guard lk(g_armLock);
 		if (!std::ranges::equal(chain, g_arm.bone)) {
@@ -699,6 +751,7 @@ namespace
 			FindComponent();
 			FindSources();
 		}
+		AimAtHold(chain[0]);
 		g_weight = a_weight;
 		g_armLive = true;
 		const bool had = Written();
@@ -718,10 +771,10 @@ namespace
 	};
 	constexpr int   kLineCount = 7;
 	constexpr int   kEyes = 6;  // the eyes' height; the lines before it are the arm's
-	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 80 }, { "Seite", "links / rechts", 80 }, { "Abstand", "näher / weiter weg", 80 },
-		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 }, { "Blickhöhe", "runter / hoch", 80 } };
-	constexpr float kMoveStep = 0.005F;  // metres
-	constexpr float kEyesStep = 0.01F;
+	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 40 }, { "Seite", "links / rechts", 40 }, { "Abstand", "näher / weiter weg", 40 },
+		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 }, { "Blickhöhe", "runter / hoch", 30 } };
+	constexpr float kMoveStep = 0.01F;  // metres
+	constexpr float kEyesStep = 0.02F;
 	constexpr int   kTurnStep = 2;       // degrees
 	int             g_steps[kLineCount]{};
 	Clock::time_point g_saveAt{};  // a change is written a second after the last one
@@ -735,22 +788,22 @@ namespace
 	std::string EyesText()
 	{
 		const int cm = int(std::lround(g_level.Drop() * 100.0F));
-		if (!g_active || !g_cameraSeen) return "unverändert";
+		if (!g_active) return "unverändert";
 		return cm > 0 ? "um " + std::to_string(cm) + " cm gesenkt" : cm < 0 ? "um " + std::to_string(-cm) + " cm angehoben" : "unverändert";
 	}
 
 	std::string PageJson()
 	{
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
-		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : g_active ? "erfasst, Haltung aktiv" : "erfasst, Haltung ruht") + R"("]},)";
+		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : !g_hold.have ? "Haltung im Stehen noch unbekannt" : g_active ? "wie im Stehen" : "Haltung im Stehen gemerkt") + R"("]},)";
 		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
 		p += R"({"choice":["Automatisch","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
 		     std::to_string(int(g_mode)) + "},";
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
 			const int   v = g_steps[i];
 			std::string value;
-			if (i == kEyes) value = std::to_string(std::abs(v)) + " cm";
-			else if (i < 3) value = std::to_string(std::abs(v) / 2) + (v % 2 ? ",5" : "") + " cm";
+			if (i == kEyes) value = std::to_string(std::abs(v) * 2) + " cm";
+			else if (i < 3) value = std::to_string(std::abs(v)) + " cm";
 			else value = std::to_string(std::abs(v) * kTurnStep) + "°";
 			if (v) value = (v < 0 ? "-" : "+") + value;
 			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
@@ -758,7 +811,7 @@ namespace
 			     std::to_string(v) + "},";
 		}
 		p += R"({"link":"Zurücksetzen","to":"reset","sub":"Haltung ohne Anpassung"},)";
-		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und wirkt nur im Sitzen. Änderungen werden übernommen."}]})";
+		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und das StarPhone wie im Stehen. Hole es dafür einmal im Stehen heraus."}]})";
 		return p;
 	}
 
@@ -774,6 +827,7 @@ namespace
 		{
 			std::lock_guard lk(g_armLock);
 			Pose::Save(out, g_pose);
+			Pose::Save(out, g_hold);
 		}
 		out << "mode " << int(g_mode) << "\nsteps";
 		for (int v : g_steps) out << ' ' << v;
@@ -787,23 +841,25 @@ namespace
 	void LoadPose()
 	{
 		Pose::ArmPose p;
+		Pose::Hold    hold;
 		int           mode = 0, steps[kLineCount]{};
-		char          text[4096]{};
+		char          text[8192]{};
 		if (g_phone->StoreGet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, text, sizeof(text)) < 0) {
 			REX::INFO("pose: none saved for this character");
 		} else {
 			std::istringstream in(text);
 			std::string        tag;
-			bool               good = Pose::Load(in, p) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
+			bool               good = Pose::Load(in, p) && Pose::Load(in, hold) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
 			for (int i = 0; good && i < kLineCount; ++i) {
 				good = bool(in >> steps[i]);
 				steps[i] = std::clamp(steps[i], -kLines[i].limit, kLines[i].limit);
 			}
 			if (good) {
-				REX::INFO("pose: loaded, mode {}, eyes {}", mode, steps[kEyes]);
+				REX::INFO("pose: loaded, mode {}, eyes {}, hold {}", mode, steps[kEyes], hold.have);
 			} else {
 				REX::WARN("pose: what was saved could not be read, not used");
 				p = {};
+				hold = {};
 				mode = 0;
 				std::ranges::fill(steps, 0);
 			}
@@ -812,6 +868,7 @@ namespace
 		std::ranges::copy(steps, g_steps);
 		std::lock_guard lk(g_armLock);
 		g_pose = p;
+		g_hold = hold;
 	}
 
 	bool ViewNow(Pose::View& a_view)  // g_armLock held
@@ -897,11 +954,15 @@ namespace
 			const Vec d = Pose::Sub(Pose::TransOf(AsNode(g_wrist->world)), v.eye);
 			hand = std::format("right {:.3f} up {:.3f} forward {:.3f}", Pose::Dot(d, v.right), Pose::Dot(d, v.up), Pose::Dot(d, v.fwd));
 		}
-		REX::INFO("{}: eyes {:.3f} (own {:.3f}, seat {}) | lowered {:.3f}: camera {:.3f} root {:.3f}, way {}{} | root {} | hand {} | look {:.2f} | arm weight {:.2f} | updates root {} anim {} pose {}",
-			a_when, c.trans[2] - feet, g_cameraZ - feet, g_level.HaveSeat() ? std::format("{:.3f}", g_level.Seat()) : "?", g_level.Drop(),
-			g_cameraDrop.load(), g_rootDrop.load(), int(g_level.GetWay()), g_level.Decided() ? "" : "?",
-			root ? std::format("{:.3f} {:.3f} {:.3f}", root->world.translate.x - c.trans[0], root->world.translate.y - c.trans[1], root->world.translate.z - feet) : "none",
-			hand, v.fwd[2], g_weight, g_rootUpdates.exchange(0), g_animUpdates.exchange(0), g_poseUpdates.exchange(0));
+		Vec         drawn{};
+		std::string picture = "?";
+		if (RenderedEye(drawn)) picture = std::format("{:.3f} (off {:.3f} {:.3f})", drawn[2] - feet, drawn[0] - c.trans[0], drawn[1] - c.trans[1]);
+		const auto* lens = DrawnCamera();
+		REX::INFO("{}: eyes own {:.3f} seat {} lowered {:.3f} | camera node {} | in the picture {} | root {} | hand {} | look {:.2f} | arm weight {:.2f} target {} | updates root {} anim {} pose {}",
+			a_when, c.trans[2] - feet, g_level.HaveSeat() ? std::format("{:.3f}", g_level.Seat()) : "?", g_level.Drop(),
+			lens ? std::format("{:.3f} local {:.3f} {:.3f} {:.3f}", lens->world.translate.z - feet, lens->local.translate.x, lens->local.translate.y, lens->local.translate.z) : "none",
+			picture, root ? std::format("{:.3f}", root->world.translate.z - feet) : "none", hand, v.fwd[2], g_weight, g_haveTarget,
+			g_rootUpdates.exchange(0), g_animUpdates.exchange(0), g_poseUpdates.exchange(0));
 	}
 
 	// ---- the height of the eyes, from the task ----
@@ -916,13 +977,12 @@ namespace
 		}
 		auto* camera = CameraRoot();
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!g_cameraSeen || !camera || !player || g_now.camera != int(RE::CameraState::kFirstPerson)) {
+		if (!camera || !player || g_now.camera != int(RE::CameraState::kFirstPerson)) {
 			g_level.Update({ .dt = a_dt });  // no seat, no weight
-			g_cameraDrop = g_rootDrop = 0.0F;
+			g_cameraDrop = 0.0F;
 			return;
 		}
 		static float weight = 0, own = 0, away = 10;  // own: the player's setting, only while the phone is out
-		static Vec   lastLook{};
 		away = g_now.phoneOut ? 0.0F : away + a_dt;
 		// a little longer than the phone is out: the eyes come down slowly while it is put away
 		const bool want = g_mode != Mode::kOff && ((g_now.phoneOut && (g_now.Settled() || g_mode == Mode::kOn)) || (g_now.Settled() && away < 2.5F));
@@ -932,27 +992,16 @@ namespace
 
 		const float feet = player->data.location.z;
 		const Node& c = AsNode(camera->world);
-		const Vec   look = Pose::ViewOf(c).fwd, turned = Pose::Sub(look, lastLook);
-		lastLook = look;
 		Eyes::Input in;
 		in.phone = g_now.phoneOut;
 		in.seated = g_now.Settled();
-		in.still = Pose::Dot(turned, turned) < 1e-4F;
-		if (const auto root = Root()) {
-			const Vec off = Pose::Sub(Pose::TransOf(AsNode(root->world)), Pose::TransOf(c));
-			in.haveRoot = true;
-			in.apart = Pose::Dot(off, off) > 25.0F;
-		}
 		in.weight = weight;
 		in.raise = g_steps[kEyes] * kEyesStep * own * own * (3.0F - 2.0F * own);
-		in.camera = g_cameraZ - feet;
-		in.root = g_rootZ - feet;
+		in.eyes = c.trans[2] - feet;
 		in.dt = a_dt;
-		const bool was = g_level.Decided();
 		g_level.Update(in);
-		g_cameraDrop = g_level.CameraDrop();
-		g_rootDrop = g_level.RootDrop();
-		if (g_level.Decided() && !was) REX::INFO("eyes: way {}{}", int(g_level.GetWay()), in.apart ? " (the skeleton is in a space of its own)" : "");
+		g_cameraDrop = g_level.Drop();
+		LowerCamera();
 	}
 
 	// ---- every frame ----
@@ -1001,6 +1050,14 @@ namespace
 		if (g_saveAt != Clock::time_point{} && now >= g_saveAt) {
 			g_saveAt = {};
 			if (g_loaded) SavePose();  // not into another character that was loaded meanwhile
+		}
+		// a while after it was taken out standing, before our pose could be on the arm
+		static float held = 0;
+		held = out && contact && !g_now.Seated() && !g_armLive && g_now.camera == int(RE::CameraState::kFirstPerson) ? held + dt : 0.0F;
+		if (held > 1.5F && held < 1.8F && TakeHold()) {
+			held = 1.8F;
+			g_saveAt = now + 1s;
+			ShowPage();
 		}
 		weight = std::clamp(weight + (want ? dt : -dt) / 0.35F, 0.0F, 1.0F);
 		EyesTick(dt);
@@ -1056,15 +1113,13 @@ namespace
 		{
 			std::lock_guard lk(g_rootLock);
 			new (&g_root) RE::NiPointer<RE::NiAVObject>();
-			g_rootTrack = {};
 		}
 		{
 			std::lock_guard lk(g_cameraLock);
 			g_cameraNode = nullptr;
-			g_cameraLocal = g_cameraWorld = {};
+			g_cameraLocal = {};
 		}
-		g_cameraDrop = g_rootDrop = 0.0F;
-		g_cameraSeen = false;
+		g_cameraDrop = 0.0F;
 		g_levelStale = true;
 		g_loaded = false;  // maybe another character next
 	}
@@ -1107,14 +1162,13 @@ namespace
 			REX::ERROR("hooks: the 1st-person update is not where it was; the arm stays as it is");
 		}
 
-		// the slots were read off SomaticCameraSF, which hooks the same two functions
+		// the slot was read off SomaticCameraSF, which hooks the same function
 		const auto hook = [&](REL::ID a_vtbl, int a_slot, ViewUpdate_t a_new, ViewUpdate_t& a_orig, const char* a_name) {
 			auto** at = reinterpret_cast<void**>(a_vtbl.address()) + a_slot;
 			a_orig = reinterpret_cast<ViewUpdate_t>(*at);
 			if (!PatchSlot(at, reinterpret_cast<void*>(a_new), old)) REX::ERROR("hooks: {} could not be hooked", a_name);
 		};
 		hook(RE::VTABLE::FirstPersonState[0], 12, &State_Hook, g_stateOrig, "the 1st-person view");
-		hook(RE::VTABLE::PlayerCamera[0], 3, &Camera_Hook, g_cameraOrig, "the camera");
 		REX::INFO("hooks: installed");
 	}
 

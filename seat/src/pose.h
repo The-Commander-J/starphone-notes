@@ -134,6 +134,39 @@ namespace Pose
 		a_out.scale = scale;
 	}
 
+	// the other way round: the local transform that puts a child of a_parent at a_world
+	inline Node LocalOf(const Node& a_parent, const Node& a_world)
+	{
+		const Mat   pr = RotOf(a_parent);
+		const float scale = a_parent.scale > 1e-6F ? a_parent.scale : 1.0F;
+		const Vec   t = Scale(Mul(pr, Sub(TransOf(a_world), TransOf(a_parent))), 1.0F / scale);
+		Node        out = a_world;
+		SetRot(out, Mul(RotOf(a_world), Transpose(pr)));
+		for (int i = 0; i < 3; ++i) out.trans[i] = t[i];
+		out.scale = a_world.scale / scale;
+		return out;
+	}
+
+	inline Node Blend(const Node& a, const Node& b, float a_weight)
+	{
+		if (a_weight >= 1.0F) return b;
+		Mat  m = RotOf(a);
+		const Mat to = RotOf(b);
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) m[i][j] += (to[i][j] - m[i][j]) * a_weight;
+		Node out = a;
+		SetRot(out, Orthonormal(m));
+		for (int i = 0; i < 3; ++i) out.trans[i] += (b.trans[i] - a.trans[i]) * a_weight;
+		return out;
+	}
+
+	// How the arm holds the phone while standing: the clavicle as seen from the eyes, the other bones as they are bent.
+	struct Hold
+	{
+		std::array<Node, kBones> bone{};  // [0] relative to the eyes, the others relative to the bone above
+		bool                     have = false;
+	};
+
 	// a turn about any world axis (unit length), for the game's order of factors: world' = world * TurnWorld(...)
 	inline Mat TurnWorld(const Vec& n, float a_rad)
 	{
@@ -182,8 +215,10 @@ namespace Pose
 		bool Holds(const Node& a_n) const { return have && Difference(a_n, written) < 1e-6F; }
 	};
 
+	// a_target: a transform that takes the place of the animation's, before the offset
 	// a_from: tracks this copy may have been filled from (they already carry the offset)
-	inline void Apply(Node& a_node, Track& a_track, std::initializer_list<const Track*> a_from, const Offset& a_off, float a_weight)
+	inline void Apply(Node& a_node, Track& a_track, std::initializer_list<const Track*> a_from, const Offset& a_off, float a_weight,
+		const Node* a_target = nullptr)
 	{
 		Node base = a_node;
 		if (a_track.Holds(a_node)) {
@@ -202,7 +237,7 @@ namespace Pose
 			return;
 		}
 		a_track.anim = base;
-		a_track.written = WithOffset(base, a_off, a_weight);
+		a_track.written = WithOffset(a_target ? Blend(base, *a_target, a_weight) : base, a_off, a_weight);
 		a_track.have = true;
 		a_node = a_track.written;
 	}
@@ -236,6 +271,37 @@ namespace Pose
 			p[b].rot = Orthonormal(p[b].rot);
 		}
 		a_pose = p;
+		return true;
+	}
+
+	inline void Save(std::ostream& a_out, const Hold& a_hold)
+	{
+		a_out << "hold " << int(a_hold.have);
+		for (const auto& n : a_hold.bone) {
+			for (int i = 0; i < 3; ++i)
+				for (int j = 0; j < 3; ++j) a_out << ' ' << n.rot[i][j];
+			for (float v : n.trans) a_out << ' ' << v;
+			a_out << ' ' << n.scale;
+		}
+		a_out << '\n';
+	}
+
+	inline bool Load(std::istream& a_in, Hold& a_hold)
+	{
+		Hold        h;
+		std::string tag;
+		int         have = 0;
+		if (!(a_in >> tag >> have) || tag != "hold") return false;
+		for (auto& n : h.bone) {
+			for (int i = 0; i < 3; ++i)
+				for (int j = 0; j < 3; ++j) a_in >> n.rot[i][j];
+			for (float& v : n.trans) a_in >> v;
+			a_in >> n.scale;
+			if (!a_in) return false;
+			if (have) SetRot(n, Orthonormal(RotOf(n)));
+		}
+		h.have = have != 0;
+		a_hold = h;
 		return true;
 	}
 }
