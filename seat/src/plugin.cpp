@@ -34,7 +34,7 @@ namespace
 	using Pose::Node;
 	using Pose::Vec;
 
-	constexpr const char* kStoreKey = "seat";  // in the phone's store, per character
+	constexpr const char* kStoreKey = "seat5";  // in the phone's store, per character
 	constexpr const char* kRootName = "PhoneAnimObjectRoot";  // the phone's model root
 
 	enum class Mode
@@ -300,7 +300,7 @@ namespace
 
 	std::mutex         g_cameraLock;
 	const void*        g_cameraNode = nullptr;
-	Pose::Track        g_cameraLocal;
+	Pose::Shift        g_cameraShift;
 	std::atomic<float> g_cameraDrop{ 0 };  // metres, from the task
 
 	RE::NiAVObject* DrawnCamera()
@@ -325,10 +325,10 @@ namespace
 		if (!node) return;
 		if (node != g_cameraNode) {
 			g_cameraNode = node;
-			g_cameraLocal = {};
+			g_cameraShift = {};
 		}
 		const float drop = cam->QCameraEquals(RE::CameraState::kFirstPerson) ? g_cameraDrop.load() : 0.0F;
-		Pose::Apply(AsNode(node->local), g_cameraLocal, {}, Down(node, drop), drop != 0.0F ? 1.0F : 0.0F);
+		g_cameraShift.Set(AsNode(node->local), Down(node, drop).trans, drop != 0.0F);
 	}
 
 	// Where the renderer's own copy of the camera is, for the log: whether a change reaches the picture is seen there.
@@ -731,7 +731,8 @@ namespace
 		if (Pose::Dot(d, d) > 1.5F) return false;
 		std::lock_guard lk(g_armLock);
 		g_hold.bone[0] = Pose::LocalOf(AsNode(camera->world), AsNode(chain[0]->world));
-		for (int b = 1; b < Pose::kBones; ++b) g_hold.bone[b] = AsNode(chain[b]->local);
+		// from the world transforms: the pose component fills those alone, the nodes' own locals can be old
+		for (int b = 1; b < Pose::kBones; ++b) g_hold.bone[b] = Pose::LocalOf(AsNode(chain[b - 1]->world), AsNode(chain[b]->world));
 		g_hold.have = true;
 		REX::INFO("hold: taken over from standing");
 		return true;
@@ -954,14 +955,22 @@ namespace
 			const Vec d = Pose::Sub(Pose::TransOf(AsNode(g_wrist->world)), v.eye);
 			hand = std::format("right {:.3f} up {:.3f} forward {:.3f}", Pose::Dot(d, v.right), Pose::Dot(d, v.up), Pose::Dot(d, v.fwd));
 		}
+		std::string aim = "none";  // how far the hand is from where it should be
+		if (g_haveTarget && g_wrist) {
+			Node w = c, n{};
+			w.trans[2] -= g_cameraDrop;
+			for (const auto& b : g_hold.bone) Pose::ComposeWorld(w, b, n), w = n;
+			const Vec d = Pose::Sub(Pose::TransOf(AsNode(g_wrist->world)), Pose::TransOf(w));
+			aim = std::format("off {:.3f} {:.3f} {:.3f}", d[0], d[1], d[2]);
+		}
 		Vec         drawn{};
 		std::string picture = "?";
 		if (RenderedEye(drawn)) picture = std::format("{:.3f} (off {:.3f} {:.3f})", drawn[2] - feet, drawn[0] - c.trans[0], drawn[1] - c.trans[1]);
 		const auto* lens = DrawnCamera();
-		REX::INFO("{}: eyes own {:.3f} seat {} lowered {:.3f} | camera node {} | in the picture {} | root {} | hand {} | look {:.2f} | arm weight {:.2f} target {} | updates root {} anim {} pose {}",
+		REX::INFO("{}: eyes own {:.3f} seat {} lowered {:.3f} | camera node {} | in the picture {} | root {} | hand {} | look {:.2f} | arm weight {:.2f} aim {} | updates root {} anim {} pose {}",
 			a_when, c.trans[2] - feet, g_level.HaveSeat() ? std::format("{:.3f}", g_level.Seat()) : "?", g_level.Drop(),
 			lens ? std::format("{:.3f} local {:.3f} {:.3f} {:.3f}", lens->world.translate.z - feet, lens->local.translate.x, lens->local.translate.y, lens->local.translate.z) : "none",
-			picture, root ? std::format("{:.3f}", root->world.translate.z - feet) : "none", hand, v.fwd[2], g_weight, g_haveTarget,
+			picture, root ? std::format("{:.3f}", root->world.translate.z - feet) : "none", hand, v.fwd[2], g_weight, aim,
 			g_rootUpdates.exchange(0), g_animUpdates.exchange(0), g_poseUpdates.exchange(0));
 	}
 
@@ -980,6 +989,7 @@ namespace
 		if (!camera || !player || g_now.camera != int(RE::CameraState::kFirstPerson)) {
 			g_level.Update({ .dt = a_dt });  // no seat, no weight
 			g_cameraDrop = 0.0F;
+			LowerCamera();  // takes a shift out again, also in views that do not call the hooks
 			return;
 		}
 		static float weight = 0, own = 0, away = 10;  // own: the player's setting, only while the phone is out
@@ -1113,11 +1123,6 @@ namespace
 		{
 			std::lock_guard lk(g_rootLock);
 			new (&g_root) RE::NiPointer<RE::NiAVObject>();
-		}
-		{
-			std::lock_guard lk(g_cameraLock);
-			g_cameraNode = nullptr;
-			g_cameraLocal = {};
 		}
 		g_cameraDrop = 0.0F;
 		g_levelStale = true;

@@ -93,8 +93,29 @@ static void TakeOverHold()
 	CHECK(Difference(handStanding, handSeated) < 1e-4F);
 }
 
+// the game gives the camera back a little changed: the shift must not add up
+static void ShiftStays()
+{
+	Shift shift;
+	Node  lens = Make(0, 0, { 0, 0, 0 });
+	for (int i = 0; i < 2000; ++i) {
+		shift.Set(lens, { 0, 0, -0.39F }, true);
+		CHECK(std::fabs(lens.trans[2] + 0.39F) < 1e-5F);
+		for (float& v : lens.trans) v += 0.0002F;
+	}
+	shift.Set(lens, {}, false);
+	CHECK(lens.trans[0] == 0.0F && lens.trans[2] == 0.0F);
+	lens.trans[2] = 0.1F;  // from here on it is left alone
+	shift.Set(lens, {}, false);
+	CHECK(lens.trans[2] == 0.1F);
+	lens.trans[2] = -60.0F;  // far off: back to its parent
+	shift.Set(lens, { 0, 0, -0.39F }, true);
+	CHECK(lens.trans[2] == -0.39F);
+}
+
 int main()
 {
+	ShiftStays();
 	for (const float fps : { 30.0F, 60.0F }) {
 		SimulateSeat(fps, 0.0F);
 		SimulateSeat(fps, -0.1F);

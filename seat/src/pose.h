@@ -242,6 +242,26 @@ namespace Pose
 		a_node = a_track.written;
 	}
 
+	// A shift of a node that nothing else moves. The game hands the node back with rounding errors, so what is in it cannot
+	// be told apart from a value of the game's own; 0.4.0 tried, and added its shift again in every frame. The place
+	// without the shift is therefore kept from before it, and the shift always starts from there.
+	struct Shift
+	{
+		Vec  rest{ 0, 0, 0 };
+		bool on = false;
+
+		void Set(Node& a_node, const Vec& a_by, bool a_on)
+		{
+			if (!on && !a_on) return;
+			if (!on) {
+				const Vec at = TransOf(a_node);
+				rest = Dot(at, at) < 0.09F ? at : Vec{ 0, 0, 0 };  // it belongs where its parent is
+			}
+			on = a_on;
+			for (int i = 0; i < 3; ++i) a_node.trans[i] = rest[i] + (a_on ? a_by[i] : 0.0F);
+		}
+	};
+
 	inline void Save(std::ostream& a_out, const ArmPose& a_pose)
 	{
 		a_out.imbue(std::locale::classic());
