@@ -1,5 +1,5 @@
-// StarPhone Seat (test build): an own arm pose for StarPhone Pro Max while the player sits, tuned with the numpad, and a
-// log of what the game allows in the pilot seat. The phone's own files stay as they are.
+// StarPhone Seat (test build): an own arm pose for StarPhone Pro Max while the player sits, set in an app on the phone.
+// The phone's own files stay as they are.
 //
 // The way the arm bones are found and posed comes from tuner.cpp of StarPhone Pro Max (Stevenzsc, GPL-3.0), where it
 // makes the photo pose; addresses and layouts below were found by its author for Starfield 1.16.244. This plugin is
@@ -22,8 +22,6 @@
 #include <string>
 #include <vector>
 
-extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int a_vkey);
-
 namespace
 {
 	using Clock = std::chrono::steady_clock;
@@ -31,7 +29,6 @@ namespace
 	using Pose::Node;
 	using Pose::Vec;
 
-	constexpr const char* kIniPath = "Data\\SFSE\\Plugins\\StarPhoneSeat.ini";
 	constexpr const char* kPosePath = "Data\\SFSE\\Plugins\\StarPhoneSeat_pose.txt";
 	constexpr const char* kRootName = "PhoneAnimObjectRoot";  // the phone's model root
 
@@ -42,15 +39,10 @@ namespace
 		kOff,
 	};
 
-	struct Options
-	{
-		int  modeKey = 0x79;   // F10
-		int  probeKey = 0x2D;  // Insert
-		bool tune = true;
-		Mode mode = Mode::kAuto;
-	} g_opt;
+	Mode g_mode = Mode::kAuto;
 
 	const StarPhoneAPI* g_phone = nullptr;
+	int                 g_app = -1;
 
 	// ---- small helpers ----
 
@@ -86,44 +78,10 @@ namespace
 		return n && *n ? n : "(unnamed)";
 	}
 
-	// Debug.Notification (ID 117311)
-	void Notify(const char* a_utf8)
-	{
-		RE::BSFixedString text{ a_utf8 };
-		using fn_t = void (*)(void*, std::uint32_t, void*, const RE::BSFixedString*);
-		static REL::Relocation<fn_t> fn{ REL::ID(117311) };
-		fn(nullptr, 0, nullptr, &text);
-	}
-
 	bool MenuOpen(const char* a_name)
 	{
 		auto* ui = RE::UI::GetSingleton();
 		return ui && ui->IsMenuOpen(RE::BSFixedString{ a_name });
-	}
-
-	bool Pressed(int a_vk, bool& a_was)
-	{
-		const bool down = (GetAsyncKeyState(a_vk) & 0x8000) != 0;
-		const bool edge = down && !a_was;
-		a_was = down;
-		return edge;
-	}
-
-	void LoadOptions()
-	{
-		std::ifstream in(kIniPath);
-		std::string   line;
-		while (std::getline(in, line)) {
-			const auto eq = line.find('=');
-			if (eq == std::string::npos || line[0] == ';' || line[0] == '#') continue;
-			const auto name = line.substr(0, eq);
-			const int  v = int(std::strtol(line.c_str() + eq + 1, nullptr, 0));
-			if (name == "mode_key" && v > 0 && v < 0xFF) g_opt.modeKey = v;
-			else if (name == "probe_key" && v > 0 && v < 0xFF) g_opt.probeKey = v;
-			else if (name == "tune") g_opt.tune = v != 0;
-			else if (name == "mode" && v >= 0 && v <= 2) g_opt.mode = Mode(v);
-		}
-		REX::INFO("options: mode_key 0x{:X} probe_key 0x{:X} tune {} mode {}", g_opt.modeKey, g_opt.probeKey, g_opt.tune, int(g_opt.mode));
 	}
 
 	// ---- the player's situation ----
@@ -200,7 +158,7 @@ namespace
 	Attach_t                      g_attachOrig = nullptr;
 	std::mutex                    g_captureLock;
 	RE::NiPointer<RE::NiAVObject> g_captured;
-	std::atomic_uint32_t          g_attached{ 0 };
+	std::atomic_int               g_attachLogged{ 0 };
 
 	bool Attach_Hook(void* a_ctx, void** a_model)
 	{
@@ -208,10 +166,14 @@ namespace
 		if (a_model && *a_model) {
 			auto*       obj = static_cast<RE::NiAVObject*>(*a_model);
 			const char* n = obj->name.c_str();
-			if (n && std::strcmp(n, kRootName) == 0) {
+			const bool  phone = n && std::strcmp(n, kRootName) == 0;
+			if (phone) {
 				std::lock_guard lk(g_captureLock);
 				g_captured = RE::NiPointer<RE::NiAVObject>(obj);
-				++g_attached;
+			}
+			if (g_attachLogged < 30) {
+				++g_attachLogged;
+				REX::INFO("attach: '{}' to '{}'{}", NameOf(obj), NameOf(obj->parent), phone ? " (the phone)" : "");
 			}
 		}
 		return result;
@@ -231,26 +193,124 @@ namespace
 		return *reinterpret_cast<RE::NiAVObject* const* const*>(base + 0x138);
 	}
 
-	// right, up, forward of the view in world space, picked from the camera's axes so its matrix convention does not matter
-	bool CameraAxes(const Vec& a_object, Vec& a_eye, Vec& a_right, Vec& a_up, Vec& a_fwd)
+	// ---- the hand that holds the phone ----
+	// The attach hook alone did not find it in the first test, so there are more ways, tried in this order: the model from
+	// the hook; the model by name in the scene; the 1st-person bones in the player's copy pairs; the bone by name.
+
+	RE::NiAVObject* FindByName(RE::NiAVObject* a_top, const char* a_name)
+	{
+		if (!a_top) return nullptr;
+		// GetObjectByName is at vtable +0x1F0 for 1.16.244, not where CommonLibSF has it
+		using fn_t = RE::NiAVObject* (*)(RE::NiAVObject*, const RE::BSFixedString*);
+		const RE::BSFixedString name{ a_name };
+		return reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_top))[0x1F0 / 8])(a_top, &name);
+	}
+
+	RE::NiAVObject* TopOf(RE::NiAVObject* a_obj)
+	{
+		for (int d = 0; a_obj && a_obj->parent && d < 64; ++d) a_obj = a_obj->parent;
+		return a_obj;
+	}
+
+	RE::NiAVObject* CameraRoot()
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
-		auto* root = cam && cam->cameraRoot ? cam->cameraRoot.get() : nullptr;
-		if (!root) return false;
-		const Node& w = AsNode(root->world);
-		a_eye = Pose::TransOf(w);
-		const Vec dir = Pose::Norm(Pose::Sub(a_object, a_eye));
-		const Vec axes[3] = { { w.rot[0][0], w.rot[1][0], w.rot[2][0] }, { w.rot[0][1], w.rot[1][1], w.rot[2][1] }, { w.rot[0][2], w.rot[1][2], w.rot[2][2] } };
-		int       f = 0;
-		for (int i = 1; i < 3; ++i) {
-			if (std::abs(Pose::Dot(axes[i], dir)) > std::abs(Pose::Dot(axes[f], dir))) f = i;
+		return cam && cam->cameraRoot ? cam->cameraRoot.get() : nullptr;
+	}
+
+	RE::NiAVObject* PlayerModel()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player) return nullptr;
+		const auto  guard = player->loadedData.LockRead();
+		const auto* data = *guard;
+		return data && data->data3D ? data->data3D.get() : nullptr;
+	}
+
+	// the player's copy pairs { source, target } of the 1st-person arms: count at +0x1038, array at +0x1040
+	template <class F>
+	std::uint32_t ForPairs(F a_fn)
+	{
+		const auto base = reinterpret_cast<std::uintptr_t>(RE::PlayerCharacter::GetSingleton());
+		const auto count = base ? ReadAt<std::uint32_t>(base + 0x1038) : 0;
+		const auto pairs = base ? ReadPtr(base + 0x1040) : 0;
+		if (!pairs || count > 4096) return 0;
+		for (std::uint32_t k = 0; k < count; ++k) {
+			const auto src = ReadPtr(pairs + std::uintptr_t(k) * 16);
+			const auto dst = ReadPtr(pairs + std::uintptr_t(k) * 16 + 8);
+			if (src && dst) a_fn(reinterpret_cast<RE::NiAVObject*>(src), reinterpret_cast<RE::NiAVObject*>(dst));
 		}
-		const int a = (f + 1) % 3, b = (f + 2) % 3;
-		const int u = std::abs(axes[a][2]) >= std::abs(axes[b][2]) ? a : b;
-		a_fwd = Pose::Scale(axes[f], Pose::Dot(axes[f], dir) >= 0 ? 1.0F : -1.0F);
-		a_up = Pose::Scale(axes[u], axes[u][2] >= 0 ? 1.0F : -1.0F);
-		a_right = Pose::Cross(a_fwd, a_up);
-		return true;
+		return count;
+	}
+
+	void LogTree(const char* a_label, RE::NiAVObject* a_top)
+	{
+		if (!a_top) {
+			REX::INFO("search: {}: none", a_label);
+			return;
+		}
+		std::uint16_t count = 0;
+		auto* const*  kids = Children(a_top, count);
+		std::string   names;
+		for (std::uint16_t i = 0; kids && i < count && i < 30; ++i) names += std::string(" ") + NameOf(kids[i]);
+		REX::INFO("search: {}: '{}' with {} children:{}", a_label, NameOf(a_top), count, names);
+	}
+
+	RE::NiPointer<RE::NiAVObject> g_wrist;           // the bone the hand hangs on
+	const char*                   g_via = "";        // how it was found
+	bool                          g_searchLogged = false;
+
+	void SetWrist(RE::NiAVObject* a_wrist, const char* a_via)
+	{
+		if (!a_wrist || !a_wrist->parent || a_wrist == g_wrist.get()) return;
+		g_wrist = RE::NiPointer<RE::NiAVObject>(a_wrist);
+		g_via = a_via;
+		REX::INFO("search: hand '{}' found through {}", NameOf(a_wrist), a_via);
+	}
+
+	// from the task, while the phone is out
+	void FindWrist()
+	{
+		if (const auto model = PhoneModel(); model && model->parent->parent) {
+			SetWrist(model->parent->parent, "the attach hook");
+			return;
+		}
+		if (g_wrist && g_wrist->parent) return;
+		static Clock::time_point next{};
+		const auto               now = Clock::now();
+		if (now < next) return;
+		next = now + 500ms;
+
+		auto* const body = TopOf(PlayerModel());
+		auto* const view = TopOf(CameraRoot());
+		for (auto* top : { view, body }) {
+			auto* model = FindByName(top, kRootName);
+			if (model && model->parent && model->parent->parent) {
+				SetWrist(model->parent->parent, "the phone's name in the scene");
+				return;
+			}
+		}
+		RE::NiAVObject* wrist = nullptr;
+		const auto      pairs = ForPairs([&](RE::NiAVObject*, RE::NiAVObject* a_dst) {
+            if (!wrist && std::strcmp(NameOf(a_dst), "L_Wrist") == 0) wrist = a_dst;
+        });
+		if (wrist) {
+			SetWrist(wrist, "the player's bone pairs");
+			return;
+		}
+		for (auto* top : { view, body }) {
+			if (auto* bone = FindByName(top, "L_AnimObject1"); bone && bone->parent) {
+				SetWrist(bone->parent, "the bone's name in the scene");
+				return;
+			}
+		}
+		if (!g_searchLogged) {
+			g_searchLogged = true;
+			REX::WARN("search: hand not found; {} bone pairs", pairs);
+			LogTree("scene of the player's model", body);
+			LogTree("scene of the camera", view);
+			LogTree("camera", CameraRoot());
+		}
 	}
 
 	// ---- the arm ----
@@ -268,7 +328,6 @@ namespace
 		std::uintptr_t  component = 0;  // the skeleton's pose component
 		int             index[Pose::kBones] = { -1, -1, -1, -1 };  // the bones in its arrays
 		bool            indexed = false;
-		RE::NiAVObject* phone = nullptr;
 	};
 
 	std::mutex              g_armLock;  // everything below; the hooks run on job threads
@@ -297,7 +356,7 @@ namespace
 	{
 		if (!a_obj || !a_obj->parent || a_depth > 24) return;
 		Pose::ComposeWorld(AsNode(a_obj->parent->world), AsNode(a_obj->local), AsNode(a_obj->world));
-		const bool phone = a_obj == g_arm.phone;
+		const bool phone = std::strcmp(NameOf(a_obj), kRootName) == 0;
 		if (!phone && *reinterpret_cast<const void* const*>(a_obj) != a_nodeVtbl) return;
 		std::uint16_t count = 0;
 		auto* const*  kids = Children(a_obj, count);
@@ -479,23 +538,17 @@ namespace
 		REX::INFO("arm: no pose component above the clavicle");
 	}
 
-	// the player's copy pairs { source, target }: count at +0x1038, array at +0x1040
 	void FindSources()
 	{
-		const auto base = reinterpret_cast<std::uintptr_t>(RE::PlayerCharacter::GetSingleton());
-		const auto count = base ? ReadAt<std::uint32_t>(base + 0x1038) : 0;
-		const auto pairs = base ? ReadPtr(base + 0x1040) : 0;
-		int        found = 0;
-		for (std::uint32_t k = 0; pairs && k < count && count <= 4096; ++k) {
-			const auto src = ReadPtr(pairs + std::uintptr_t(k) * 16);
-			const auto dst = ReadPtr(pairs + std::uintptr_t(k) * 16 + 8);
+		int found = 0;
+		ForPairs([&](RE::NiAVObject* a_src, RE::NiAVObject* a_dst) {
 			for (int b = 0; b < Pose::kBones; ++b) {
-				if (src && dst && src != dst && dst == reinterpret_cast<std::uintptr_t>(g_arm.bone[b])) {
-					g_arm.source[b] = reinterpret_cast<RE::NiAVObject*>(src);
+				if (a_src != a_dst && a_dst == g_arm.bone[b]) {
+					g_arm.source[b] = a_src;
 					++found;
 				}
 			}
-		}
+		});
 		REX::INFO("arm: {} source nodes", found);
 	}
 
@@ -523,11 +576,11 @@ namespace
 		g_weight = 0;
 	}
 
-	// from the game's task queue: follow the bones above the phone, then pose the nodes
-	void ArmTick(RE::NiAVObject* a_phone, float a_weight)
+	// from the game's task queue: follow the bones above the hand, then pose the nodes
+	void ArmTick(float a_weight)
 	{
 		RE::NiAVObject* chain[Pose::kBones]{};
-		auto*           n = a_phone->parent ? a_phone->parent->parent : nullptr;
+		auto*           n = g_wrist.get();
 		for (int b = Pose::kBones - 1; b >= 0 && n; --b, n = n->parent) chain[b] = n;
 		if (!chain[0] || !chain[0]->parent) return;
 
@@ -539,7 +592,6 @@ namespace
 			FindComponent();
 			FindSources();
 		}
-		g_arm.phone = a_phone;
 		g_weight = a_weight;
 		g_armLive = true;
 		const bool had = Written();
@@ -547,15 +599,49 @@ namespace
 		if (had || a_weight > 0.0F) UpdateWorlds(chain[0], *reinterpret_cast<const void* const*>(chain[0]));
 	}
 
-	// ---- tuning with the numpad ----
+	// ---- the settings app on the phone ----
+	// Left / Right on a line changes it at once, so everything works with a controller alone. The six values count steps;
+	// the pose itself is changed by the difference, as seen from the eyes at that moment.
 
-	constexpr const char* kPartNames[] = { "ganzer Arm", "Oberarm", "Unterarm", "Handgelenk" };
-	int                   g_part = 0;  // 0 moves the whole arm at the shoulder, 1..3 turn that bone
-
-	void Say(const std::string& a_text)
+	struct Line
 	{
-		REX::INFO("tune: {}", a_text);
-		Notify(a_text.c_str());
+		const char* name;
+		const char* sub;
+		int         limit;  // steps either way
+	};
+	constexpr Line  kLines[6] = { { "Höhe", "runter / hoch", 80 }, { "Seite", "links / rechts", 80 }, { "Abstand", "näher / weiter weg", 80 },
+		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 } };
+	constexpr float kMoveStep = 0.005F;  // metres
+	constexpr int   kTurnStep = 2;       // degrees
+	int             g_steps[6]{};
+	Clock::time_point g_saveAt{};  // a change is written a second after the last one
+	bool              g_contact = false;  // the arm was found
+	bool              g_active = false;   // the pose is on it now: only then the lines can be changed
+
+	std::string PageJson()
+	{
+		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
+		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : g_active ? "erfasst, Haltung aktiv" : "erfasst, Haltung ruht") + R"("]},)";
+		p += R"({"choice":["Automatisch","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
+		     std::to_string(int(g_mode)) + "},";
+		for (int i = 0; i < 6; ++i) {
+			const int   v = g_steps[i];
+			std::string value;
+			if (i < 3) value = std::to_string(std::abs(v) / 2) + (v % 2 ? ",5" : "") + " cm";
+			else value = std::to_string(std::abs(v) * kTurnStep) + "°";
+			if (v) value = (v < 0 ? "-" : "+") + value;
+			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
+			     R"(:{n}","min":)" + std::to_string(-kLines[i].limit) + R"(,"max":)" + std::to_string(kLines[i].limit) + R"(,"start":)" +
+			     std::to_string(v) + "},";
+		}
+		p += R"({"link":"Zurücksetzen","to":"reset","sub":"Haltung ohne Anpassung"},)";
+		p += R"({"note":"Automatisch wirkt nur im Sitzen. Änderungen werden übernommen."}]})";
+		return p;
+	}
+
+	void ShowPage()
+	{
+		if (g_app >= 0) g_phone->SetPage(g_app, PageJson().c_str());
 	}
 
 	void SavePose()
@@ -565,182 +651,116 @@ namespace
 			std::lock_guard lk(g_armLock);
 			Pose::Save(out, g_pose);
 		}
+		out << "mode " << int(g_mode) << "\nsteps";
+		for (int v : g_steps) out << ' ' << v;
+		out << '\n';
 		out.flush();
-		Say(out ? "Haltung gespeichert" : "Haltung konnte nicht gespeichert werden");
+		if (out) REX::INFO("pose: saved, steps {} {} {} {} {} {}", g_steps[0], g_steps[1], g_steps[2], g_steps[3], g_steps[4], g_steps[5]);
+		else REX::ERROR("pose: could not write {}", kPosePath);
 	}
 
 	void LoadPose()
 	{
 		std::ifstream in(kPosePath);
 		if (!in) {
-			REX::INFO("pose: no {} yet, the arm stays as animated until one is saved", kPosePath);
+			REX::INFO("pose: none saved yet");
 			return;
 		}
-		std::lock_guard lk(g_armLock);
-		if (Pose::Load(in, g_pose)) REX::INFO("pose: loaded from {}", kPosePath);
-		else REX::WARN("pose: {} could not be read, not used", kPosePath);
-	}
-
-	void Step(int a_vk, bool a_coarse, RE::NiAVObject* a_phone)
-	{
-		std::lock_guard lk(g_armLock);
-		if (!g_arm.bone[0]) return;
-		if (g_part == 0 && a_vk >= 0x62 && a_vk <= 0x69 && a_vk != 0x63) {
-			Vec eye, right, up, fwd;
-			if (!CameraAxes(Pose::TransOf(AsNode(a_phone->world)), eye, right, up, fwd)) return;
-			const float s = a_coarse ? 0.02F : 0.004F;  // metres
-			Vec         move{ 0, 0, 0 };
-			switch (a_vk) {
-			case 0x64: move = Pose::Scale(right, -s); break;  // 4
-			case 0x66: move = Pose::Scale(right, s); break;   // 6
-			case 0x68: move = Pose::Scale(up, s); break;      // 8
-			case 0x62: move = Pose::Scale(up, -s); break;     // 2
-			case 0x67: move = Pose::Scale(fwd, -s); break;    // 7 closer
-			case 0x69: move = Pose::Scale(fwd, s); break;     // 9 farther
-			default: return;
-			}
-			const Node& parent = AsNode(g_arm.bone[0]->parent->world);
-			const Vec   local = Pose::Scale(Pose::Mul(Pose::RotOf(parent), move), parent.scale > 1e-6F ? 1.0F / parent.scale : 1.0F);
-			g_pose[0].trans = Pose::Add(g_pose[0].trans, local);
+		Pose::ArmPose p;
+		if (!Pose::Load(in, p)) {
+			REX::WARN("pose: {} could not be read, not used", kPosePath);
 			return;
 		}
-		const float turn = (a_coarse ? 5.0F : 1.0F) * std::numbers::pi_v<float> / 180.0F;
-		int         axis = 0;
-		float       sign = 1;
-		switch (a_vk) {
-		case 0x68: axis = 0, sign = 1; break;   // 8
-		case 0x62: axis = 0, sign = -1; break;  // 2
-		case 0x64: axis = 1, sign = 1; break;   // 4
-		case 0x66: axis = 1, sign = -1; break;  // 6
-		case 0x67: axis = 2, sign = 1; break;   // 7
-		case 0x69: axis = 2, sign = -1; break;  // 9
-		case 0x61: axis = 0, sign = 1; break;   // 1  (these six also turn the whole arm at the shoulder)
-		case 0x63: axis = 0, sign = -1; break;  // 3
-		case 0x6F: axis = 1, sign = 1; break;   // /
-		case 0x6A: axis = 1, sign = -1; break;  // *
-		case 0x6D: axis = 2, sign = 1; break;   // -
-		case 0x6B: axis = 2, sign = -1; break;  // +
-		default: return;
-		}
-		g_pose[g_part].rot = Pose::Orthonormal(Pose::Mul(g_pose[g_part].rot, Pose::AxisAngle(axis, sign * turn)));
-	}
-
-	void TuneTick(RE::NiAVObject* a_phone)
-	{
-		static bool              was[0x70 - 0x60]{};
-		static Clock::time_point repeat{};
-		const auto               now = Clock::now();
-		const bool               coarse = (GetAsyncKeyState(0x11) & 0x8000) != 0;  // Ctrl
-		bool                     stepped = false;
-		for (int vk = 0x60; vk < 0x70; ++vk) {
-			const bool pressed = Pressed(vk, was[vk - 0x60]);
-			if (!was[vk - 0x60]) continue;
-			if (vk == 0x6E) {  // . next part
-				if (pressed) {
-					g_part = (g_part + 1) % int(std::size(kPartNames));
-					Say(std::string("Haltung: ") + kPartNames[g_part]);
-				}
-			} else if (vk == 0x60) {  // 0 this part back to the animation
-				if (pressed) {
-					{
-						std::lock_guard lk(g_armLock);
-						g_pose[g_part] = {};
-					}
-					Say(std::string("Zurückgesetzt: ") + kPartNames[g_part]);
-				}
-			} else if (vk == 0x65) {  // 5 save
-				if (pressed) SavePose();
-			} else if (pressed || now >= repeat) {
-				Step(vk, coarse, a_phone);
-				stepped = true;
+		std::string tag;
+		int         mode = 0;
+		if (in >> tag >> mode && tag == "mode" && mode >= 0 && mode <= 2) g_mode = Mode(mode);
+		if (in >> tag && tag == "steps") {
+			for (int i = 0; i < 6; ++i) {
+				int v = 0;
+				if (in >> v) g_steps[i] = std::clamp(v, -kLines[i].limit, kLines[i].limit);
 			}
 		}
-		if (stepped) repeat = now + 60ms;
+		std::lock_guard lk(g_armLock);
+		g_pose = p;
+		REX::INFO("pose: loaded, mode {}", int(g_mode));
 	}
 
-	// ---- the pilot seat ----
-	// The phone comes out through the game's action ActionDataSlateOpen. The probe asks for the same action itself and
-	// writes down the answer and the animation event the game picked. If the action is refused, the event goes straight to
-	// the player's animation graph, past the action's conditions. Pressed again, it puts the slate away.
-
-	constexpr std::uint32_t kOpenAction = 0x0001901F;
-	constexpr std::uint32_t kCloseAction = 0x000222CD;
-
-	struct ActionData  // as the game's SecurityMenu builds it on the stack
+	bool ViewNow(Pose::View& a_view)  // g_armLock held
 	{
-		void*         vtblInput;
-		void*         source;
-		void*         target;
-		RE::TESForm*  action;
-		std::uint64_t unk20;
-		void*         vtblOutput;
-		void*         event;  // BSFixedString: the picked idle's event
-		void*         str38;
-		std::uint8_t  rest[0x40];
-	};
-	static_assert(offsetof(ActionData, vtblOutput) == 0x28 && offsetof(ActionData, event) == 0x30 && sizeof(ActionData) == 0x80);
+		auto* camera = CameraRoot();
+		if (!camera || !g_arm.bone[3]) return false;
+		a_view = Pose::ViewOf(AsNode(camera->world), Pose::TransOf(AsNode(g_arm.bone[3]->world)));
+		return true;
+	}
 
-	bool PerformAction(std::uint32_t a_form, std::string& a_event)
+	void SetLine(int a_line, int a_steps)
 	{
-		static REL::Relocation<bool (**)(ActionData*)> perform{ REL::ID(936442) };
-		static REL::Relocation<void*>                  input{ REL::ID(393262) }, output{ REL::ID(393260) };
-		auto*                                          player = RE::PlayerCharacter::GetSingleton();
-		auto*                                          form = RE::TESForm::LookupByID(a_form);
-		if (!player || !form || !*perform) return false;
-		ActionData d{};
-		d.vtblInput = reinterpret_cast<void*>(input.address());
-		d.vtblOutput = reinterpret_cast<void*>(output.address());
-		d.source = player;
-		d.action = form;
-		const bool ok = (*perform)(&d);
-		if (d.event) {
-			if (const char* s = reinterpret_cast<const RE::BSFixedString*>(&d.event)->c_str()) a_event = s;
+		a_steps = std::clamp(a_steps, -kLines[a_line].limit, kLines[a_line].limit);
+		const int by = a_steps - g_steps[a_line];
+		if (by == 0) return;
+		{
+			std::lock_guard lk(g_armLock);
+			Pose::View      view;
+			if (!g_armLive || !ViewNow(view)) {
+				REX::INFO("app: line {} not changed: no arm posed now", a_line);
+				return;
+			}
+			const float amount = a_line < 3 ? by * kMoveStep : by * kTurnStep * std::numbers::pi_v<float> / 180.0F;
+			Pose::Adjust(g_pose, view, AsNode(g_arm.bone[0]->parent->world), AsNode(g_arm.bone[2]->world), a_line, amount);
 		}
-		return ok;
+		g_steps[a_line] = a_steps;
+		g_saveAt = Clock::now() + 1s;
 	}
 
-	bool SendGraphEvent(const char* a_event)
+	// "adj:<line>:..." -> line, else -1
+	int LineOf(const std::string& a_target)
 	{
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player) return false;
-		const RE::BSFixedString event{ a_event };
-		const auto              holder = reinterpret_cast<std::uintptr_t>(player) + 0x60;
-		using Notify_t = bool (*)(std::uintptr_t, const RE::BSFixedString*, std::uintptr_t);
-		return (*reinterpret_cast<Notify_t* const*>(holder))[1](holder, &event, 0);
+		return a_target.size() >= 5 && a_target.starts_with("adj:") && a_target[4] >= '0' && a_target[4] <= '5' ? a_target[4] - '0' : -1;
 	}
 
-	bool              g_probeOut = false;
-	Clock::time_point g_probeReport{};
-	std::uint32_t     g_probeAttached = 0;
-
-	void Probe()
+	std::int32_t OnEvent(void*, const StarPhoneEvent* a_event)
 	{
-		LogSituation(g_now);
-		const bool  open = !g_probeOut;
-		std::string event;
-		g_probeAttached = g_attached;
-		const bool ok = PerformAction(open ? kOpenAction : kCloseAction, event);
-		REX::INFO("probe: {} action {} , event '{}'", open ? "open" : "close", ok ? "accepted" : "REFUSED", event);
-		bool sent = false;
-		if (!ok) {
-			if (event.empty()) event = open ? "DataSlateOpen" : "DataSlateClose";
-			sent = SendGraphEvent(event.c_str());
-			REX::INFO("probe: event '{}' sent to the animation graph: {}", event, sent ? "accepted" : "REFUSED");
+		const std::string target = a_event->target ? a_event->target : "";
+		const int         line = LineOf(target);
+		if (a_event->type == STARPHONE_EVENT_OPEN) {
+			ShowPage();
+		} else if (a_event->type == STARPHONE_EVENT_KEY) {
+			if (line < 0 || (a_event->key != STARPHONE_KEY_LEFT && a_event->key != STARPHONE_KEY_RIGHT)) return 0;
+			SetLine(line, g_steps[line] + (a_event->key == STARPHONE_KEY_RIGHT ? 1 : -1));
+			ShowPage();
+			return 1;
+		} else if (a_event->type == STARPHONE_EVENT_LINK) {
+			if (line >= 0 && target.size() > 6) {
+				SetLine(line, std::atoi(target.c_str() + 6));
+			} else if (target.starts_with("mode:")) {
+				g_mode = Mode(std::clamp(std::atoi(target.c_str() + 5), 0, 2));
+				g_saveAt = Clock::now() + 1s;
+				REX::INFO("app: mode {}", int(g_mode));
+			} else if (target == "reset") {
+				{
+					std::lock_guard lk(g_armLock);
+					g_pose = {};
+				}
+				std::ranges::fill(g_steps, 0);
+				g_saveAt = Clock::now() + 1s;
+			}
+			ShowPage();
 		}
-		g_probeOut = open && (ok || sent);
-		g_probeReport = open ? Clock::now() + 2s : Clock::time_point{};
-		Notify(!open ? "Prüfung beendet" : ok || sent ? "Prüfung: Gerät angefordert" : "Prüfung: nicht möglich");
+		return 0;
 	}
 
-	// where the phone is, seen from the eyes: the same numbers standing and seated show how far the pose is off
-	void LogPlace(RE::NiAVObject* a_phone)
+	// where the hand is, seen from the eyes: the same numbers standing and seated show how far the pose is off
+	void LogPlace()
 	{
-		Vec eye, right, up, fwd;
-		const Vec at = Pose::TransOf(AsNode(a_phone->world));
-		if (!CameraAxes(at, eye, right, up, fwd)) return;
-		const Vec d = Pose::Sub(at, eye);
-		REX::INFO("place: phone right {:.3f} up {:.3f} forward {:.3f} | view up/down {:.2f} | weight {:.2f} part {} | updates anim {} pose {}",
-			Pose::Dot(d, right), Pose::Dot(d, up), Pose::Dot(d, fwd), fwd[2], g_weight, g_part, g_animUpdates.exchange(0), g_poseUpdates.exchange(0));
+		auto* camera = CameraRoot();
+		if (!camera || !g_wrist) return;
+		const Node& c = AsNode(camera->world);
+		const Vec   at = Pose::TransOf(AsNode(g_wrist->world));
+		const auto  v = Pose::ViewOf(c, at);
+		const Vec   d = Pose::Sub(at, v.eye);
+		REX::INFO("place: hand right {:.3f} up {:.3f} forward {:.3f} | level {:.2f} | weight {:.2f} | updates anim {} pose {} | camera {:.2f} {:.2f} {:.2f} / {:.2f} {:.2f} {:.2f} / {:.2f} {:.2f} {:.2f}",
+			Pose::Dot(d, v.right), Pose::Dot(d, v.up), Pose::Dot(d, v.fwd), v.fwd[2], g_weight, g_animUpdates.exchange(0), g_poseUpdates.exchange(0),
+			c.rot[0][0], c.rot[0][1], c.rot[0][2], c.rot[1][0], c.rot[1][1], c.rot[1][2], c.rot[2][0], c.rot[2][1], c.rot[2][2]);
 	}
 
 	// ---- every frame ----
@@ -765,51 +785,49 @@ namespace
 			}
 		}
 
-		const bool  menu = MenuOpen("Console") || MenuOpen("PauseMenu") || MenuOpen("MainMenu") || MenuOpen("LoadingMenu");
-		static bool wasMode = false, wasProbe = false;
-		if (Pressed(g_opt.modeKey, wasMode) && !menu) {
-			g_opt.mode = Mode((int(g_opt.mode) + 1) % 3);
-			Say(g_opt.mode == Mode::kAuto ? "Sitzhaltung: automatisch" : g_opt.mode == Mode::kOn ? "Sitzhaltung: immer" : "Sitzhaltung: aus");
-		}
-		if (Pressed(g_opt.probeKey, wasProbe) && !menu && !g_now.phoneOut && (g_now.Seated() || g_probeOut)) Probe();
-
-		const auto model = PhoneModel();
-		if (g_probeReport != Clock::time_point{} && now >= g_probeReport) {
-			g_probeReport = {};
-			REX::INFO("probe: 2 s later the phone's model is {}", g_attached != g_probeAttached ? "in the hand" : "NOT in the hand");
-			LogSituation(g_now);
-			if (model) LogPlace(model.get());
-		}
-
 		// the weight eases in and out over 0.35 s; the arm is let go once the pose is out of every copy of the bones
 		static float             weight = 0;
 		static Clock::time_point last = now, letGo{};
 		const float              dt = std::min(0.1F, std::chrono::duration<float>(now - last).count());
 		last = now;
-		const bool out = g_now.phoneOut || g_probeOut;
-		const bool want = out && (g_opt.mode == Mode::kOn || (g_opt.mode == Mode::kAuto && g_now.Seated()));
+		const bool out = g_now.phoneOut;
+		const bool want = out && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
+		if (out) FindWrist();
+		const bool contact = g_wrist && g_wrist->parent;
+		if (contact != g_contact || (contact && want) != g_active) {
+			g_contact = contact;
+			g_active = contact && want;
+			ShowPage();
+		}
+		if (g_saveAt != Clock::time_point{} && now >= g_saveAt) {
+			g_saveAt = {};
+			SavePose();
+		}
 		weight = std::clamp(weight + (want ? dt : -dt) / 0.35F, 0.0F, 1.0F);
-		if (!model) {
+		if (!contact) {
+			weight = 0;
 			if (g_armLive) ForgetArm();
 			return;
 		}
 		if (weight > 0.0F || want) {
 			letGo = {};
-			ArmTick(model.get(), weight * weight * (3.0F - 2.0F * weight));
+			ArmTick(weight * weight * (3.0F - 2.0F * weight));
 		} else if (g_armLive) {
 			if (letGo == Clock::time_point{}) letGo = now + 500ms;
-			ArmTick(model.get(), 0.0F);
+			ArmTick(0.0F);
 			bool written = false;
 			{
 				std::lock_guard lk(g_armLock);
 				written = Written();
 			}
 			if (!written || now >= letGo) ForgetArm();
+		} else if (!out) {
+			g_wrist.reset();  // looked up again when the phone comes out: the skeleton may be another one by then
+			g_contact = false;
 		}
-		if (want && weight >= 1.0F && g_opt.tune && !menu) TuneTick(model.get());
 		if (out && now >= nextPlace) {
 			nextPlace = now + 3s;
-			LogPlace(model.get());
+			LogPlace();
 		}
 	}
 
@@ -823,8 +841,7 @@ namespace
 			std::lock_guard lk(g_captureLock);
 			new (&g_captured) RE::NiPointer<RE::NiAVObject>();
 		}
-		g_probeOut = false;
-		g_probeReport = {};
+		new (&g_wrist) RE::NiPointer<RE::NiAVObject>();
 	}
 
 	class SaveLoadSink : public RE::BSTEventSink<RE::SaveLoadEvent>
@@ -872,9 +889,19 @@ namespace
 				return;
 			}
 			InstallHooks();
-		} else if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad && g_phone) {
-			LoadOptions();
 			LoadPose();
+
+			StarPhoneAppDesc d{};
+			d.size = sizeof(d);
+			d.id = "the-commander-j.seat";
+			d.name_zh = d.name_en = "Sitzhaltung";
+			d.icon = 0xE7C2;  // Move (Segoe Fluent Icons)
+			d.drain = 0.05f;
+			d.on_event = OnEvent;
+			g_app = g_phone->RegisterApp(&d);
+			if (g_app < 0) REX::ERROR("the phone did not add the app");
+			ShowPage();
+		} else if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad && g_phone) {
 			if (auto* src = RE::SaveLoadEvent::GetEventSource()) src->RegisterSink(&g_saveLoadSink);
 			if (const auto* tasks = SFSE::GetTaskInterface()) tasks->AddPermanentTask([]() { Tick(); });
 		}

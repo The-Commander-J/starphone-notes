@@ -47,8 +47,6 @@ jobs:
           $root = "out/Data/SFSE/Plugins"
           New-Item -ItemType Directory -Force $root | Out-Null
           Get-ChildItem build -Recurse -Include StarPhoneSeat.dll,StarPhoneSeat.pdb | Copy-Item -Destination $root
-          Copy-Item StarPhoneSeat.ini -Destination $root
-          Copy-Item README.md -Destination out
           Get-ChildItem -Recurse out
 
       - name: upload

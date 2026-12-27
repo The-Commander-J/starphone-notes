@@ -134,6 +134,55 @@ namespace Pose
 		a_out.scale = scale;
 	}
 
+	// a turn about any world axis (unit length), for the game's order of factors: world' = world * TurnWorld(...)
+	inline Mat TurnWorld(const Vec& n, float a_rad)
+	{
+		const float c = std::cos(a_rad), s = std::sin(a_rad), t = 1 - c;
+		return { { { t * n[0] * n[0] + c, t * n[0] * n[1] + s * n[2], t * n[0] * n[2] - s * n[1] },
+			{ t * n[0] * n[1] - s * n[2], t * n[1] * n[1] + c, t * n[1] * n[2] + s * n[0] },
+			{ t * n[0] * n[2] + s * n[1], t * n[1] * n[2] - s * n[0], t * n[2] * n[2] + c } } };
+	}
+
+	// the view's directions in world space
+	struct View
+	{
+		Vec eye{}, right{}, up{}, fwd{};
+	};
+
+	// From the camera's transform, whose rows are its axes. Which axis is which is read off the scene: up is the one
+	// closest to the vertical, forward the other one that points more towards the object in the hand.
+	inline View ViewOf(const Node& a_camera, const Vec& a_object)
+	{
+		const Mat axes = RotOf(a_camera);
+		View      v;
+		v.eye = TransOf(a_camera);
+		const Vec to = Norm(Sub(a_object, v.eye));
+		int       u = 0;
+		for (int i = 1; i < 3; ++i) {
+			if (std::fabs(axes[i][2]) > std::fabs(axes[u][2])) u = i;
+		}
+		const int a = (u + 1) % 3, b = (u + 2) % 3;
+		const int f = std::fabs(Dot(axes[a], to)) >= std::fabs(Dot(axes[b], to)) ? a : b;
+		v.up = Scale(axes[u], axes[u][2] >= 0 ? 1.0F : -1.0F);
+		v.fwd = Scale(axes[f], Dot(axes[f], to) >= 0 ? 1.0F : -1.0F);
+		v.right = Cross(v.fwd, v.up);
+		return v;
+	}
+
+	// The six adjustments: 0 up, 1 right, 2 away from the eyes (a_amount in metres), 3 tilt, 4 turn, 5 roll (radians) as
+	// the player sees them. Moves go to the clavicle (the whole arm), turns to the wrist (hand and phone).
+	inline void Adjust(ArmPose& a_pose, const View& a_view, const Node& a_claviclesParent, const Node& a_forearm, int a_what, float a_amount)
+	{
+		const Vec axis = a_what % 3 == 0 ? (a_what < 3 ? a_view.up : a_view.right) : a_what % 3 == 1 ? (a_what < 3 ? a_view.right : a_view.up) : a_view.fwd;
+		if (a_what < 3) {
+			const float scale = a_claviclesParent.scale > 1e-6F ? a_claviclesParent.scale : 1.0F;
+			a_pose[0].trans = Add(a_pose[0].trans, Scale(Mul(RotOf(a_claviclesParent), axis), a_amount / scale));
+		} else {
+			const Mat p = RotOf(a_forearm);
+			a_pose[3].rot = Orthonormal(Mul(a_pose[3].rot, Mul(p, Mul(TurnWorld(axis, a_amount), Transpose(p)))));
+		}
+	}
+
 	// One bone's transform in one place of the game's memory. The game keeps several copies of it (source node, pose
 	// array, node), and may or may not refill each of them in a frame. The animation's own value is remembered, so the
 	// offset is never added twice and can be taken out again.
