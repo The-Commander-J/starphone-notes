@@ -34,7 +34,6 @@ namespace Pose
 	};
 
 	constexpr int kBones = 4;  // 0 clavicle, 1 upper arm, 2 forearm, 3 wrist
-	using ArmPose = std::array<Offset, kBones>;
 
 	inline Mat Mul(const Mat& a, const Mat& b)
 	{
@@ -189,18 +188,26 @@ namespace Pose
 		return { TransOf(a_camera), axes[0], axes[2], axes[1] };
 	}
 
-	// The six adjustments: 0 up, 1 right, 2 away from the eyes (a_amount in metres), 3 tilt, 4 turn, 5 roll (radians) as
-	// the player sees them. Moves go to the clavicle (the whole arm), turns to the wrist (hand and phone).
-	inline void Adjust(ArmPose& a_pose, const View& a_view, const Node& a_claviclesParent, const Node& a_forearm, int a_what, float a_amount)
+	// The hold with the player's adjustments, both as seen from the eyes. a_move: right, away, up (metres), moves the whole
+	// arm; a_turn: tilt, turn, roll (radians), turns hand and phone about the wrist.
+	inline std::array<Node, kBones> Adjusted(const std::array<Node, kBones>& a_hold, const Vec& a_move, const Vec& a_turn)
 	{
-		const Vec axis = a_what % 3 == 0 ? (a_what < 3 ? a_view.up : a_view.right) : a_what % 3 == 1 ? (a_what < 3 ? a_view.right : a_view.up) : a_view.fwd;
-		if (a_what < 3) {
-			const float scale = a_claviclesParent.scale > 1e-6F ? a_claviclesParent.scale : 1.0F;
-			a_pose[0].trans = Add(a_pose[0].trans, Scale(Mul(RotOf(a_claviclesParent), axis), a_amount / scale));
-		} else {
-			const Mat p = RotOf(a_forearm);
-			a_pose[3].rot = Orthonormal(Mul(a_pose[3].rot, Mul(p, Mul(TurnWorld(axis, a_amount), Transpose(p)))));
+		auto out = a_hold;
+		for (int i = 0; i < 3; ++i) out[0].trans[i] += a_move[i];
+		Node fore = out[0], wrist{};
+		for (int b = 1; b < kBones - 1; ++b) {
+			Node n{};
+			ComposeWorld(fore, out[b], n);
+			fore = n;
 		}
+		ComposeWorld(fore, out[kBones - 1], wrist);
+		Mat r = RotOf(wrist);
+		r = Mul(r, TurnWorld({ 1, 0, 0 }, a_turn[0]));
+		r = Mul(r, TurnWorld({ 0, 0, 1 }, a_turn[1]));
+		r = Mul(r, TurnWorld({ 0, 1, 0 }, a_turn[2]));
+		SetRot(wrist, Orthonormal(r));
+		out[kBones - 1] = LocalOf(fore, wrist);
+		return out;
 	}
 
 	// One bone's transform in one place of the game's memory. The game keeps several copies of it (source node, pose
@@ -262,40 +269,10 @@ namespace Pose
 		}
 	};
 
-	inline void Save(std::ostream& a_out, const ArmPose& a_pose)
+	inline void Save(std::ostream& a_out, const Hold& a_hold)
 	{
 		a_out.imbue(std::locale::classic());
 		a_out.precision(8);
-		for (int b = 0; b < kBones; ++b) {
-			a_out << "bone " << b;
-			for (const auto& row : a_pose[b].rot)
-				for (float v : row) a_out << ' ' << v;
-			for (float v : a_pose[b].trans) a_out << ' ' << v;
-			a_out << '\n';
-		}
-	}
-
-	// all four bones or nothing
-	inline bool Load(std::istream& a_in, ArmPose& a_pose)
-	{
-		a_in.imbue(std::locale::classic());
-		ArmPose     p;
-		std::string tag;
-		for (int b = 0; b < kBones; ++b) {
-			int n = -1;
-			if (!(a_in >> tag >> n) || tag != "bone" || n != b) return false;
-			for (auto& row : p[b].rot)
-				for (float& v : row) a_in >> v;
-			for (float& v : p[b].trans) a_in >> v;
-			if (!a_in) return false;
-			p[b].rot = Orthonormal(p[b].rot);
-		}
-		a_pose = p;
-		return true;
-	}
-
-	inline void Save(std::ostream& a_out, const Hold& a_hold)
-	{
 		a_out << "hold " << int(a_hold.have);
 		for (const auto& n : a_hold.bone) {
 			for (int i = 0; i < 3; ++i)
@@ -308,6 +285,7 @@ namespace Pose
 
 	inline bool Load(std::istream& a_in, Hold& a_hold)
 	{
+		a_in.imbue(std::locale::classic());
 		Hold        h;
 		std::string tag;
 		int         have = 0;

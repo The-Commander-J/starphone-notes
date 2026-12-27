@@ -11,7 +11,7 @@ Lizenz: GPL-3.0. Das Verfahren für die Armknochen stammt aus `tuner.cpp` von
 - **Blick:** Mit dem StarPhone in der Hand hebt sich der Blick im Sitzen auf Stehhöhe. Das Plugin merkt sich die Blickhöhe im Sitz
   und hält sie, solange das StarPhone draußen ist.
 - **Arm:** Wird das StarPhone im Stehen herausgeholt, merkt sich das Plugin die Armhaltung und übernimmt sie im Sitzen. Höhe, Seite,
-  Abstand und Winkel lassen sich zusätzlich einstellen.
+  Abstand und Winkel lassen sich zusätzlich einstellen. Die Haltung geht an jedes Skelett der Figur, an dem das StarPhone hängt.
 
 ## Einstellen
 

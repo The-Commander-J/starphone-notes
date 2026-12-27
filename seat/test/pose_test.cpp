@@ -73,11 +73,9 @@ static void TakeOverHold()
 	hold.have = true;
 
 	std::stringstream file;
-	Save(file, ArmPose{});
 	Save(file, hold);
-	ArmPose none;
 	Hold    loaded;
-	CHECK(Load(file, none) && Load(file, loaded) && loaded.have);
+	CHECK(Load(file, loaded) && loaded.have);
 
 	Node target[kBones], local[kBones], want{};
 	ComposeWorld(eyeSeated, loaded.bone[0], want);
@@ -167,61 +165,31 @@ int main()
 		const Vec d = Sub(TransOf(handB), TransOf(handA));
 		CHECK(std::fabs(d[0]) < 1e-5F && std::fabs(d[1]) < 1e-5F && std::fabs(d[2] + 0.1F) < 1e-5F);
 	}
-	{  // adjustments as seen by the player: camera 1.6 m up, turned 50 degrees to the side, phone in front of it and high
-		const Node camera = Make(2, 0.9F, { 10, 20, 1.6F });
-		const Mat  c = RotOf(camera);
-		const View v = ViewOf(camera);
-		CHECK(Dot(v.fwd, c[1]) > 0.999F && v.up[2] > 0.999F && Dot(v.right, c[0]) > 0.999F);
-
-		const Node parent = Make(0, 1.2F, { 10, 20, 1.3F }), upper = Make(1, -0.4F, { 0.1F, 0, 0 }), fore = Make(2, 0.8F, { 0.3F, 0, 0 }),
-		           wrist = Make(0, 0.5F, { 0.25F, 0, 0 });
-		const auto arm = [&](const ArmPose& a_p, Node& a_fore, Node& a_wrist) {
-			Node w0{}, w1{};
-			ComposeWorld(parent, WithOffset(anim, a_p[0], 1.0F), w0);
-			ComposeWorld(w0, WithOffset(upper, a_p[1], 1.0F), w1);
-			ComposeWorld(w1, WithOffset(fore, a_p[2], 1.0F), a_fore);
-			ComposeWorld(a_fore, WithOffset(wrist, a_p[3], 1.0F), a_wrist);
+	{  // the adjustments, as seen from the eyes: rows of the game's transforms are right, forward, up
+		const std::array<Node, kBones> hold{ anim, Make(1, -0.4F, { 0.1F, 0, 0 }), Make(2, 0.8F, { 0.3F, 0, 0 }), Make(0, 0.5F, { 0.25F, 0, 0 }) };
+		const Node eye = Make(2, 0.9F, { 10, 20, 1.6F });
+		const View v = ViewOf(eye);
+		const auto hand = [&](const std::array<Node, kBones>& a_arm) {
+			Node w = eye, n{};
+			for (const auto& b : a_arm) ComposeWorld(w, b, n), w = n;
+			return w;
 		};
-		ArmPose pose;
-		Node    f0{}, w0{}, f1{}, w1{};
-		arm(pose, f0, w0);
-		Adjust(pose, v, parent, f0, 0, -0.1F);
-		Adjust(pose, v, parent, f0, 1, 0.05F);
-		arm(pose, f1, w1);
-		const Vec d = Sub(TransOf(w1), TransOf(w0));
-		CHECK(std::fabs(Dot(d, v.up) + 0.1F) < 1e-4F && std::fabs(Dot(d, v.right) - 0.05F) < 1e-4F && std::fabs(Dot(d, v.fwd)) < 1e-4F);
-
-		// two turns after each other: the hand turns about the view's axis, whatever was set before
-		Adjust(pose, v, parent, f1, 4, 0.3F);
-		arm(pose, f1, w1);
-		const Mat before = RotOf(w1);
-		Adjust(pose, v, parent, f1, 3, 0.4F);
-		arm(pose, f1, w1);
-		const Mat after = RotOf(w1);
+		const Node was = hand(hold), same = hand(Adjusted(hold, {}, {}));
+		CHECK(Difference(was, same) < 1e-4F);
+		const Vec d = Sub(TransOf(hand(Adjusted(hold, { 0.05F, 0.02F, -0.1F }, {}))), TransOf(was));
+		CHECK(std::fabs(Dot(d, v.right) - 0.05F) < 1e-4F && std::fabs(Dot(d, v.fwd) - 0.02F) < 1e-4F && std::fabs(d[2] + 0.1F) < 1e-4F);
+		const Node tilted = hand(Adjusted(hold, {}, { 0.4F, 0, 0 }));
+		CHECK(std::fabs(Dot(Sub(TransOf(tilted), TransOf(was)), v.up)) < 1e-4F);
 		for (int i = 0; i < 3; ++i) {
-			CHECK(std::fabs(Dot(before[i], v.right) - Dot(after[i], v.right)) < 1e-4F);
-			// a direction along forward turns towards up
-			const float was = std::atan2(Dot(before[i], v.up), Dot(before[i], v.fwd)), is = std::atan2(Dot(after[i], v.up), Dot(after[i], v.fwd));
-			const float turned = std::remainder(is - was, 6.2831853F);
-			CHECK(std::fabs(turned - 0.4F) < 1e-3F);
+			const Vec   a = RotOf(was)[i], b = RotOf(tilted)[i];
+			const float turned = std::remainder(std::atan2(Dot(b, v.up), Dot(b, v.fwd)) - std::atan2(Dot(a, v.up), Dot(a, v.fwd)), 6.2831853F);
+			CHECK(std::fabs(Dot(a, v.right) - Dot(b, v.right)) < 1e-4F && std::fabs(turned - 0.4F) < 1e-3F);
 		}
 	}
-	{  // file
-		ArmPose p, q;
-		p[0] = off;
-		p[3].rot = AxisAngle(1, 0.5F);
-		std::stringstream s;
-		Save(s, p);
-		CHECK(Load(s, q));
-		for (int b = 0; b < kBones; ++b)
-			for (int i = 0; i < 3; ++i) {
-				CHECK(std::fabs(p[b].trans[i] - q[b].trans[i]) < 1e-6F);
-				for (int j = 0; j < 3; ++j) CHECK(std::fabs(p[b].rot[i][j] - q[b].rot[i][j]) < 1e-5F);
-			}
-		std::stringstream bad("bone 0 1 0 0");
-		q[0] = off;
-		CHECK(!Load(bad, q));
-		CHECK(q[0].trans == off.trans);
+	{  // a damaged file changes nothing
+		std::stringstream bad("hold 1 1 0 0");
+		Hold              h;
+		CHECK(!Load(bad, h) && !h.have);
 	}
 	std::printf(g_failed ? "%d checks failed\n" : "all checks passed\n", g_failed);
 	return g_failed ? 1 : 0;

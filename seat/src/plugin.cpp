@@ -14,6 +14,7 @@
 #include "pose.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -25,6 +26,7 @@
 #include <numbers>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -34,7 +36,7 @@ namespace
 	using Pose::Node;
 	using Pose::Vec;
 
-	constexpr const char* kStoreKey = "seat5";  // in the phone's store, per character
+	constexpr const char* kStoreKey = "seat6";  // in the phone's store, per character
 	constexpr const char* kRootName = "PhoneAnimObjectRoot";  // the phone's model root
 
 	enum class Mode
@@ -359,22 +361,6 @@ namespace
 		return r;
 	}
 
-	// the player's copy pairs { source, target } of the 1st-person arms: count at +0x1038, array at +0x1040
-	template <class F>
-	std::uint32_t ForPairs(F a_fn)
-	{
-		const auto base = reinterpret_cast<std::uintptr_t>(RE::PlayerCharacter::GetSingleton());
-		const auto count = base ? ReadAt<std::uint32_t>(base + 0x1038) : 0;
-		const auto pairs = base ? ReadPtr(base + 0x1040) : 0;
-		if (!pairs || count > 4096) return 0;
-		for (std::uint32_t k = 0; k < count; ++k) {
-			const auto src = ReadPtr(pairs + std::uintptr_t(k) * 16);
-			const auto dst = ReadPtr(pairs + std::uintptr_t(k) * 16 + 8);
-			if (src && dst) a_fn(reinterpret_cast<RE::NiAVObject*>(src), reinterpret_cast<RE::NiAVObject*>(dst));
-		}
-		return count;
-	}
-
 	void LogTree(const char* a_label, RE::NiAVObject* a_top)
 	{
 		if (!a_top) {
@@ -388,116 +374,55 @@ namespace
 		REX::INFO("search: {}: '{}' with {} children:{}", a_label, NameOf(a_top), count, names);
 	}
 
-	RE::NiPointer<RE::NiAVObject> g_wrist;           // the bone the hand hangs on
-	const char*                   g_via = "";        // how it was found
-	bool                          g_searchLogged = false;
-
-	void SetWrist(RE::NiAVObject* a_wrist, const char* a_via)
-	{
-		if (!a_wrist || !a_wrist->parent || a_wrist == g_wrist.get()) return;
-		g_wrist = RE::NiPointer<RE::NiAVObject>(a_wrist);
-		g_via = a_via;
-		REX::INFO("search: hand '{}' found through {}", NameOf(a_wrist), a_via);
-	}
-
-	// From the task, while the phone is out: only below the player's own 1st-person skeleton.
-	void FindWrist()
-	{
-		if (const auto model = PhoneModel(); model && model->parent->parent) {
-			SetWrist(model->parent->parent, "the attach hook");
-			return;
-		}
-		static Clock::time_point next{};
-		const auto               now = Clock::now();
-		if ((g_wrist && g_wrist->parent) || now < next) return;
-		next = now + 500ms;
-
-		const auto root = Root();
-		if (!root) return;
-		if (auto* model = FindByName(root.get(), kRootName); model && model->parent && model->parent->parent) {
-			SetWrist(model->parent->parent, "the phone's name");
-		} else if (auto* bone = FindByName(root.get(), "L_AnimObject1"); bone && bone->parent) {
-			SetWrist(bone->parent, "the bone L_AnimObject1");
-		} else if (auto* wrist = FindByName(root.get(), "L_Wrist")) {
-			SetWrist(wrist, "its own name");
-		} else if (!g_searchLogged) {
-			g_searchLogged = true;
-			REX::WARN("search: no hand below the 1st-person skeleton");
-			LogTree("1st-person skeleton", root.get());
-		}
-	}
-
 	// ---- the arm ----
-	// The bones are found from the phone up: model root < L_AnimObject1 < L_Wrist < L_Forearm < L_Biceps < L_Clavicle, so
-	// the 3rd-person skeleton is never touched. The game may draw the arm from the nodes or from the skeleton's pose
-	// arrays, and decides that anew every frame; the pose therefore goes into every copy of the bones.
+	// The player has more than one skeleton with the same bone names, and which one is seen in a seat is not known. 0.4.1
+	// posed the one of the 1st-person update alone: its hand was exactly where it should be, 0.6 m below the eyes even
+	// while standing, and nothing changed in the picture. So every skeleton that holds the phone, or that is the player's,
+	// gets the pose now, each in the update of its own pose component (BGSModelNode, skeleton node +0x180), which is where
+	// StarPhone found that a change reaches the picture. Component pointers are only used inside their own update.
+
+	constexpr int   kTurnStep = 2;      // degrees
+	constexpr float kNear = 3.0F;       // a skeleton further away than this from the eyes is somebody else's
+
+	using Bones = std::array<Node, Pose::kBones>;
 
 	struct Arm
 	{
-		RE::NiAVObject* bone[Pose::kBones]{};    // the nodes
-		RE::NiAVObject* source[Pose::kBones]{};  // the nodes the animation fills, copied into the ones above
-		Pose::Track     nodeTrack[Pose::kBones];
-		Pose::Track     sourceTrack[Pose::kBones];
-		Pose::Track     arrayTrack[Pose::kBones];
-		std::uintptr_t  component = 0;  // the skeleton's pose component
-		int             index[Pose::kBones] = { -1, -1, -1, -1 };  // the bones in its arrays
-		bool            indexed = false;
+		std::uintptr_t    component = 0;
+		RE::NiAVObject*   top = nullptr;             // the skeleton's own node
+		RE::NiAVObject*   bone[Pose::kBones]{};      // clavicle to wrist
+		int               index[Pose::kBones]{ -1, -1, -1, -1 };  // in the pose arrays
+		std::uint32_t     entry[Pose::kBones]{};     // in the component's node map
+		RE::NiAVObject*   holder = nullptr;          // the bone the phone hangs on
+		Node              nodeLocal[Pose::kBones]{};  // the nodes' own transforms, while ours are in them
+		Bones             rest{};                    // the animation's pose
+		Node              written{};                 // our clavicle in the pose array
+		bool              ours = false;
+		bool              usable = false;            // it has the whole arm
+		bool              player = false;            // one of the player's own
+		std::string       name;                      // for the log
+		Clock::time_point checked{}, updated{};
+		std::uint32_t     updates = 0;
+		Pose::Hold        seen;                      // the animation's pose as seen from the eyes
+		Node              wristWas{}, wristIs{};     // relative to the eyes in the picture
+		Node              phoneIs{};
 	};
 
-	std::mutex              g_armLock;  // everything below; the hooks run on job threads
-	Arm                     g_arm;
-	Pose::ArmPose           g_pose;
-	Pose::Hold              g_hold;               // how the arm holds the phone while standing
-	Node                    g_target[Pose::kBones]{};  // the same for the seat as it is now
-	bool                    g_haveTarget = false;
-	float                   g_weight = 0;
-	std::atomic_bool        g_armLive{ false };
-	std::atomic_uint32_t    g_animUpdates{ 0 }, g_poseUpdates{ 0 };
+	std::mutex           g_armLock;  // everything below; the hooks run on job threads
+	std::vector<Arm>     g_arms;
+	Pose::Hold           g_hold;     // how the arm holds the phone while standing
+	int                  g_armSteps[6]{};
+	RE::NiAVObject*      g_players[4]{};  // the player's skeletons: the 1st-person update's, 1st-person 3D, 3D, the phone's
+	constexpr const char* kPlayersNames[] = { "1st-person update", "1st-person 3D", "3D", "found through the phone" };
+	bool                 g_aimSeated = false;
+	std::atomic<float>   g_weight{ 0 };
+	std::atomic_bool     g_armLive{ false };
+	std::atomic_uint32_t g_poseUpdates{ 0 };
 
-	bool Indexed()
-	{
-		return std::ranges::all_of(g_arm.index, [](int i) { return i >= 0; });
-	}
-
-	const Node* TargetOf(int a_bone) { return g_haveTarget ? &g_target[a_bone] : nullptr; }
-
-	void ApplyNodes()
-	{
-		for (int b = 0; b < Pose::kBones; ++b) {
-			if (g_arm.bone[b]) {
-				Pose::Apply(AsNode(g_arm.bone[b]->local), g_arm.nodeTrack[b], { &g_arm.sourceTrack[b], &g_arm.arrayTrack[b] }, g_pose[b], g_weight, TargetOf(b));
-			}
-		}
-	}
-
-	// World transforms below a bone. Only objects of the bone's own class are descended into; geometry has no child array.
-	void UpdateWorlds(RE::NiAVObject* a_obj, const void* a_nodeVtbl, int a_depth = 0)
-	{
-		if (!a_obj || !a_obj->parent || a_depth > 24) return;
-		Pose::ComposeWorld(AsNode(a_obj->parent->world), AsNode(a_obj->local), AsNode(a_obj->world));
-		const bool phone = std::strcmp(NameOf(a_obj), kRootName) == 0;
-		if (!phone && *reinterpret_cast<const void* const*>(a_obj) != a_nodeVtbl) return;
-		std::uint16_t count = 0;
-		auto* const*  kids = Children(a_obj, count);
-		for (std::uint16_t i = 0; kids && i < count && i < 64; ++i) {
-			if (!kids[i]) continue;
-			if (phone) Pose::ComposeWorld(AsNode(a_obj->world), AsNode(kids[i]->local), AsNode(kids[i]->world));
-			else UpdateWorlds(kids[i], a_nodeVtbl, a_depth + 1);
-		}
-	}
-
-	bool Written()
-	{
-		return std::ranges::any_of(g_arm.nodeTrack, &Pose::Track::have) || std::ranges::any_of(g_arm.sourceTrack, &Pose::Track::have) ||
-		       std::ranges::any_of(g_arm.arrayTrack, &Pose::Track::have);
-	}
-
-	// The pose component (skeleton node +0x180): +0x10 block, whose +0x08 -> +0x10 are the local and +0x10 -> +0x10 the
-	// model space transforms, +0x28 the parent indices (u16); +0x78 bone count (u16); +0x18 / +0x20 count and entries
-	// { u16 index, node } of the nodes it feeds.
+	// +0x10 block, whose +0x08 -> +0x10 are the local and +0x10 -> +0x10 the composed transforms, +0x28 the parent indices
+	// (u16); +0x78 bone count (u16); +0x18 / +0x20 count and entries { u16 index, node } of the nodes it feeds.
 	struct Arrays
 	{
-		Node*          local = nullptr;
 		Node*          model = nullptr;
 		std::uintptr_t parents = 0;
 		int            count = 0;
@@ -512,111 +437,242 @@ namespace
 		if (a.count < 8 || a.count > 1024) return a;
 		a.model = reinterpret_cast<Node*>(ReadPtr(ReadPtr(block + 0x10) + 0x10));
 		a.parents = ReadPtr(block + 0x28);
-		a.local = reinterpret_cast<Node*>(ReadPtr(ReadPtr(block + 0x08) + 0x10));
 		return a;
 	}
 
-	void FindIndices(int a_count)
+	std::uintptr_t ComponentOf(const RE::NiAVObject* a_node)
 	{
-		g_arm.indexed = true;
-		const auto n = ReadAt<std::uint32_t>(g_arm.component + 0x18);
-		const auto entries = ReadPtr(g_arm.component + 0x20);
-		if (!entries || n == 0 || n > 4096) {
-			REX::WARN("arm: the pose component has no node map ({} entries)", n);
-			return;
+		return ReadPtr(reinterpret_cast<std::uintptr_t>(a_node) + 0x180);
+	}
+
+	// the phone's model on a bone, the newest one: every opening attaches another
+	RE::NiAVObject* PhoneOn(RE::NiAVObject* a_bone)
+	{
+		if (!a_bone) return nullptr;
+		std::uint16_t   count = 0;
+		auto* const*    kids = Children(a_bone, count);
+		RE::NiAVObject* found = nullptr;
+		for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
+			if (kids[i] && std::strcmp(NameOf(kids[i]), kRootName) == 0) found = kids[i];
 		}
+		return found;
+	}
+
+	// The arm's bones in a component's node map. Only inside the component's own update: its nodes are alive there.
+	void Examine(Arm& a_arm, const Arrays& a_arrays)  // g_armLock held
+	{
+		constexpr const char* kNames[Pose::kBones] = { "L_Clavicle", "L_Biceps", "L_Forearm", "L_Wrist" };
+		const auto n = ReadAt<std::uint32_t>(a_arm.component + 0x18);
+		const auto entries = ReadPtr(a_arm.component + 0x20);
+		const bool hadPhone = a_arm.holder != nullptr, wasUsable = a_arm.usable, wasPlayer = a_arm.player;
+		std::ranges::fill(a_arm.bone, nullptr);
+		a_arm.holder = nullptr;
+		a_arm.usable = false;
+		if (!entries || n == 0 || n > 4096) return;
 		for (std::uint32_t k = 0; k < n; ++k) {
-			const auto entry = entries + std::uintptr_t(k) * 0x10;
-			const int  i = ReadAt<std::uint16_t>(entry);
-			const auto node = ReadPtr(entry + 8);
+			const int   i = ReadAt<std::uint16_t>(entries + std::uintptr_t(k) * 0x10);
+			auto* const node = reinterpret_cast<RE::NiAVObject*>(ReadPtr(entries + std::uintptr_t(k) * 0x10 + 8));
+			if (!node || i >= a_arrays.count) continue;
+			const char* name = NameOf(node);
 			for (int b = 0; b < Pose::kBones; ++b) {
-				if (node && node == reinterpret_cast<std::uintptr_t>(g_arm.bone[b]) && i < a_count) g_arm.index[b] = i;
+				if (!a_arm.bone[b] && std::strcmp(name, kNames[b]) == 0) a_arm.bone[b] = node, a_arm.index[b] = i, a_arm.entry[b] = k;
+			}
+			if (std::strstr(name, "AnimObject") && PhoneOn(node)) a_arm.holder = node;
+		}
+		if (!std::ranges::all_of(a_arm.bone, [](auto* b) { return b != nullptr; })) return;
+		a_arm.usable = a_arm.bone[0]->parent != nullptr;
+		for (int b = 1; b < Pose::kBones; ++b) {
+			const auto parent = ReadAt<std::uint16_t>(a_arrays.parents + std::uintptr_t(a_arm.index[b]) * 2);
+			if (a_arm.bone[b]->parent != a_arm.bone[b - 1] || parent != a_arm.index[b - 1]) a_arm.usable = false;
+		}
+
+		a_arm.top = nullptr;
+		int depth = 0;
+		for (auto* p = a_arm.bone[0]->parent; p && depth < 32; p = p->parent, ++depth) {
+			if (ComponentOf(p) == a_arm.component) {
+				a_arm.top = p;
+				break;
 			}
 		}
-		REX::INFO("arm: bones in the pose arrays: {} {} {} {}", g_arm.index[0], g_arm.index[1], g_arm.index[2], g_arm.index[3]);
-	}
-
-	// before the component computes
-	void ApplyLocals()
-	{
-		const auto a = ArraysOf(g_arm.component);
-		if (!a.local) return;
-		if (!g_arm.indexed) FindIndices(a.count);
-		if (!Indexed()) return;
-		for (int b = 0; b < Pose::kBones; ++b) {
-			Pose::Apply(a.local[g_arm.index[b]], g_arm.arrayTrack[b], { &g_arm.sourceTrack[b], &g_arm.nodeTrack[b] }, g_pose[b], g_weight, TargetOf(b));
+		a_arm.player = false;
+		a_arm.name = "'" + std::string(NameOf(a_arm.top)) + "'";
+		for (std::size_t i = 0; i < std::size(g_players); ++i) {
+			if (a_arm.top && a_arm.top == g_players[i]) a_arm.player = true, a_arm.name += std::string(" (") + kPlayersNames[i] + ")";
+		}
+		if (hadPhone != (a_arm.holder != nullptr) || wasUsable != a_arm.usable || wasPlayer != a_arm.player || a_arm.updates == 0) {
+			REX::INFO("arm: skeleton {} of the player's: {}, phone on {}, bones {} {} {} {}{}", a_arm.name, a_arm.player, a_arm.holder ? NameOf(a_arm.holder) : "none",
+				a_arm.index[0], a_arm.index[1], a_arm.index[2], a_arm.index[3], a_arm.usable ? "" : ", not in one line");
 		}
 	}
 
-	// After it computed: it can take the pose from elsewhere without reading the locals, so the model space transforms from
-	// the clavicle down are made again, parents first (the arrays are not in that order).
-	void ApplyModel()
+	// The world transforms from a bone down, moved along with it. a_old: the parent's world transform before. The skeleton's
+	// nodes keep their place relative to the parent as the component left it, their own local transforms can be old; the
+	// phone and what is below it goes by its local ones.
+	void MoveWorlds(const Arm& a_arm, const Bones& a_bones, RE::NiAVObject* a_obj, const Node& a_old, const void* a_nodeVtbl, int a_depth = 0)
 	{
-		if (g_weight <= 0.0F || !Indexed()) return;
-		const auto a = ArraysOf(g_arm.component);
-		if (!a.local || !a.model || !a.parents) return;
+		if (!a_obj || !a_obj->parent || a_depth > 24) return;
+		const Node was = AsNode(a_obj->world);
+		const bool phone = std::strcmp(NameOf(a_obj), kRootName) == 0;
+		const auto at = std::ranges::find(a_arm.bone, a_obj) - std::begin(a_arm.bone);
+		const Node local = at < Pose::kBones ? a_bones[at] : phone ? AsNode(a_obj->local) : Pose::LocalOf(a_old, was);
+		Pose::ComposeWorld(AsNode(a_obj->parent->world), local, AsNode(a_obj->world));
+		if (!phone && *reinterpret_cast<const void* const*>(a_obj) != a_nodeVtbl) return;  // geometry has no child array
+		std::uint16_t count = 0;
+		auto* const*  kids = Children(a_obj, count);
+		for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
+			if (!kids[i]) continue;
+			if (phone) Pose::ComposeWorld(AsNode(a_obj->world), AsNode(kids[i]->local), AsNode(kids[i]->world));
+			else MoveWorlds(a_arm, a_bones, kids[i], was, a_nodeVtbl, a_depth + 1);
+		}
+	}
+
+	// the camera as the game has it, and as it is drawn
+	bool EyesNow(Node& a_own, Node& a_drawn)
+	{
+		auto* camera = CameraRoot();
+		if (!camera) return false;
+		a_own = a_drawn = AsNode(camera->world);
+		a_drawn.trans[2] -= g_cameraDrop;
+		return true;
+	}
+
+	// The bones for the seat, blended with the animation's. Seen from the drawn eyes, the arm is where it is while standing;
+	// without a hold to go by it comes down with the eyes.
+	Bones Aim(const Bones& a_rest, const Node& a_parent, const Node& a_own, const Node& a_drawn, float a_weight)  // g_armLock held
+	{
+		Node clavicle{};
+		Pose::ComposeWorld(a_parent, a_rest[0], clavicle);
+		Bones from = a_rest;
+		from[0] = Pose::LocalOf(a_own, clavicle);
+		if (g_hold.have && g_aimSeated) from = g_hold.bone;
+		const float turn = kTurnStep * std::numbers::pi_v<float> / 180.0F;
+		const auto* s = g_armSteps;
+		Bones       out = Pose::Adjusted(from, { s[1] * kMoveStep, s[2] * kMoveStep, s[0] * kMoveStep }, { s[3] * turn, s[4] * turn, s[5] * turn });
+		Pose::ComposeWorld(a_drawn, out[0], clavicle);
+		out[0] = Pose::LocalOf(a_parent, clavicle);
+		for (int b = 0; b < Pose::kBones; ++b) out[b] = Pose::Blend(a_rest[b], out[b], a_weight);
+		return out;
+	}
+
+	// right after the component computed
+	void PoseArm(Arm& a_arm, const Arrays& a_arrays)  // g_armLock held
+	{
 		static std::uint16_t parent[1024];
 		static int           depth[1024];
-		if (!SafeCopy(reinterpret_cast<const void*>(a.parents), parent, std::size_t(a.count) * 2)) return;
-		const int top = g_arm.index[0];
-		if (top >= a.count || parent[top] >= a.count) return;
-		int deepest = 0;
-		for (int i = 0; i < a.count; ++i) {
-			depth[i] = -1;
-			for (int j = i, d = 0; j < a.count && d < 64; j = parent[j], ++d) {
-				if (j == top) {
-					depth[i] = d;
-					deepest = std::max(deepest, d);
-					break;
-				}
-			}
+		static Node          was[1024];
+		if (!SafeCopy(reinterpret_cast<const void*>(a_arrays.parents), parent, std::size_t(a_arrays.count) * 2)) return;
+		Node*     model = a_arrays.model;
+		const int top = a_arm.index[0];
+		if (parent[top] >= a_arrays.count) return;
+
+		// what is in the array is still ours when the component had nothing to compute
+		const bool still = a_arm.ours && std::memcmp(&model[top], &a_arm.written, sizeof(Node)) == 0;
+		if (!still) {
+			for (int b = 0; b < Pose::kBones; ++b) a_arm.rest[b] = Pose::LocalOf(model[parent[a_arm.index[b]]], model[a_arm.index[b]]);
 		}
-		for (int d = 0; d <= deepest; ++d) {
-			for (int i = 0; i < a.count; ++i) {
-				if (depth[i] != d) continue;
-				Node local = a.local[i];
-				for (int b = 0; b < Pose::kBones; ++b) {
-					if (g_arm.index[b] != i) continue;
-					Pose::Track t = g_arm.arrayTrack[b];
-					Pose::Apply(local, t, { &g_arm.sourceTrack[b], &g_arm.nodeTrack[b] }, g_pose[b], g_weight, TargetOf(b));
+
+		Node own, drawn;
+		if (!EyesNow(own, drawn)) return;
+		const Node above = AsNode(a_arm.bone[0]->parent->world);
+		const auto wrist = [&](const Bones& a_bones) {
+			Node w = above, n{};
+			for (const auto& b : a_bones) Pose::ComposeWorld(w, b, n), w = n;
+			return w;
+		};
+		Node clavicle{};
+		Pose::ComposeWorld(above, a_arm.rest[0], clavicle);
+		a_arm.seen.bone = a_arm.rest;
+		a_arm.seen.bone[0] = Pose::LocalOf(own, clavicle);
+		a_arm.seen.have = true;
+		a_arm.wristWas = a_arm.wristIs = Pose::LocalOf(drawn, wrist(a_arm.rest));
+
+		const Vec   off = Pose::Sub(Pose::TransOf(clavicle), Pose::TransOf(own));
+		const float weight = Pose::Dot(off, off) < kNear * kNear ? g_weight.load() : 0.0F;
+		if (weight > 0.0F || still) {
+			const Bones bones = weight > 0.0F ? Aim(a_arm.rest, above, own, drawn, weight) : a_arm.rest;
+			int         deepest = 0;
+			for (int i = 0; i < a_arrays.count; ++i) {
+				depth[i] = -1;
+				was[i] = model[i];
+				for (int j = i, d = 0; j < a_arrays.count && d < 64; j = parent[j], ++d) {
+					if (j == top) {
+						depth[i] = d;
+						deepest = std::max(deepest, d);
+						break;
+					}
 				}
-				Pose::ComposeWorld(a.model[parent[i]], local, a.model[i]);
 			}
+			// parents first: the arrays are not in that order
+			for (int d = 0; d <= deepest; ++d) {
+				for (int i = 0; i < a_arrays.count; ++i) {
+					if (depth[i] != d) continue;
+					const auto at = std::ranges::find(a_arm.index, i) - std::begin(a_arm.index);
+					Pose::ComposeWorld(model[parent[i]], at < Pose::kBones ? bones[at] : Pose::LocalOf(was[parent[i]], was[i]), model[i]);
+				}
+			}
+			MoveWorlds(a_arm, bones, a_arm.bone[0], above, *reinterpret_cast<const void* const*>(a_arm.bone[0]));
+			// the nodes' own transforms too: in some frames the skeleton is updated from them instead
+			for (int b = 0; b < Pose::kBones; ++b) {
+				auto& local = AsNode(a_arm.bone[b]->local);
+				if (!a_arm.ours) a_arm.nodeLocal[b] = local;
+				local = weight > 0.0F ? bones[b] : a_arm.nodeLocal[b];
+			}
+			a_arm.written = model[top];
+			a_arm.ours = weight > 0.0F;
+			a_arm.wristIs = Pose::LocalOf(drawn, AsNode(a_arm.bone[3]->world));
+		} else if (a_arm.ours) {
+			for (int b = 0; b < Pose::kBones; ++b) AsNode(a_arm.bone[b]->local) = a_arm.nodeLocal[b];
+			a_arm.ours = false;
+		}
+		if (auto* phone = PhoneOn(a_arm.holder)) {
+			Node world{};
+			Pose::ComposeWorld(AsNode(a_arm.holder->world), AsNode(phone->local), world);
+			a_arm.phoneIs = Pose::LocalOf(drawn, world);
 		}
 	}
 
-	// the component's update, vtable +0x10
+	// the component's update, vtable +0x10; it runs for every skeleton in the scene
 	using PoseUpdate_t = std::uintptr_t (*)(void*, void*, void*, void*);
-	struct ComponentHook
+	PoseUpdate_t g_poseOrig = nullptr;
+
+	void AfterPose(std::uintptr_t a_component)
 	{
-		void**       vtbl = nullptr;
-		PoseUpdate_t orig = nullptr;
-	};
-	ComponentHook g_componentHooks[4];
+		const auto entries = ReadPtr(a_component + 0x20);
+		const auto first = entries ? ReadPtr(entries + 8) : 0;
+		auto*      camera = CameraRoot();
+		if (!first || !camera) return;
+		const Vec d = Pose::Sub(Pose::TransOf(AsNode(reinterpret_cast<RE::NiAVObject*>(first)->world)), Pose::TransOf(AsNode(camera->world)));
+
+		std::lock_guard lk(g_armLock);
+		auto            arm = std::ranges::find(g_arms, a_component, &Arm::component);
+		if (arm == g_arms.end()) {
+			const bool player = std::ranges::any_of(g_players, [&](const auto* p) { return p && ComponentOf(p) == a_component; });
+			if (!player && (Pose::Dot(d, d) > kNear * kNear || g_arms.size() >= 256)) return;
+			arm = g_arms.emplace(g_arms.end());
+			arm->component = a_component;
+		}
+		const auto a = ArraysOf(a_component);
+		if (!a.model || !a.parents) return;
+		const auto now = Clock::now();
+		const bool moved = arm->usable && !std::ranges::equal(arm->entry, arm->bone, [&](std::uint32_t k, const RE::NiAVObject* b) {
+			return ReadPtr(entries + std::uintptr_t(k) * 0x10 + 8) == reinterpret_cast<std::uintptr_t>(b);
+		});
+		if (moved) arm->ours = false;
+		if (moved || now - arm->checked > (arm->usable ? 250ms : 1000ms)) {
+			arm->checked = now;
+			Examine(*arm, a);
+		}
+		++arm->updates;
+		arm->updated = now;
+		if (!arm->usable || !(arm->player || arm->holder || arm->ours)) return;
+		++g_poseUpdates;
+		PoseArm(*arm, a);
+	}
 
 	std::uintptr_t PoseUpdate_Hook(void* a_component, void* a_2, void* a_3, void* a_4)
 	{
-		void** const vtbl = *reinterpret_cast<void***>(a_component);
-		PoseUpdate_t orig = nullptr;
-		for (const auto& h : g_componentHooks) {
-			if (h.vtbl == vtbl) orig = h.orig;
-		}
-		const auto ours = [&] { return g_armLive && g_arm.component == reinterpret_cast<std::uintptr_t>(a_component); };
-		if (g_armLive) {
-			std::lock_guard lk(g_armLock);
-			if (ours()) ApplyLocals();
-		}
-		const auto r = orig ? orig(a_component, a_2, a_3, a_4) : 0;
-		if (g_armLive) {
-			std::lock_guard lk(g_armLock);
-			if (ours()) {
-				++g_poseUpdates;
-				const bool had = Written();
-				ApplyModel();
-				ApplyNodes();
-				if (had || g_weight > 0.0F) UpdateWorlds(g_arm.bone[0], *reinterpret_cast<const void* const*>(g_arm.bone[0]));
-			}
-		}
+		const auto r = g_poseOrig(a_component, a_2, a_3, a_4);
+		if (g_armLive && !g_worldGone) AfterPose(reinterpret_cast<std::uintptr_t>(a_component));
 		return r;
 	}
 
@@ -630,139 +686,205 @@ namespace
 		return true;
 	}
 
-	void FindComponent()
+	// ---- the player's skeletons, from the task ----
+
+	RE::NiPointer<RE::NiAVObject> FirstPerson3D()
 	{
-		int depth = 0;
-		for (auto* n = g_arm.bone[0]->parent; n && depth < 16; n = n->parent, ++depth) {
-			const auto comp = ReadPtr(reinterpret_cast<std::uintptr_t>(n) + 0x180);
-			if (!comp || !ArraysOf(comp).local) continue;
-			void** const vtbl = *reinterpret_cast<void***>(comp);
-			auto*        free = std::ranges::find_if(g_componentHooks, [&](const auto& h) { return h.vtbl == vtbl || !h.vtbl; });
-			if (free == std::end(g_componentHooks)) return;
-			if (!free->vtbl) {
-				// orig first: the hook can run on another thread as soon as the slot is patched
-				free->orig = reinterpret_cast<PoseUpdate_t>(vtbl[2]);
-				free->vtbl = vtbl;
-				void* old = nullptr;
-				if (!PatchSlot(&vtbl[2], reinterpret_cast<void*>(&PoseUpdate_Hook), old)) {
-					REX::ERROR("arm: the pose component could not be hooked");
-					*free = {};
-					return;
-				}
-			}
-			g_arm.component = comp;
-			REX::INFO("arm: pose component on '{}'", NameOf(n));
-			return;
-		}
-		REX::INFO("arm: no pose component above the clavicle");
+		RE::NiPointer<RE::NiAVObject> root;
+		auto*                         player = RE::PlayerCharacter::GetSingleton();
+		// TESObjectREFR::Get3D(first person), slot 0xAB; found by ozooma10 (OSF Animation) for this version
+		static const auto known = REL::ID(452447).address();
+		if (!player || *reinterpret_cast<const std::uintptr_t*>(player) != known) return root;
+		using fn_t = RE::NiPointer<RE::NiAVObject>* (*)(RE::TESObjectREFR*, RE::NiPointer<RE::NiAVObject>*, bool);
+		reinterpret_cast<fn_t>((*reinterpret_cast<void***>(player))[0xAB])(player, &root, true);
+		return root;
 	}
 
-	void FindSources()
+	RE::NiPointer<RE::NiAVObject> Body3D()
 	{
-		int found = 0;
-		ForPairs([&](RE::NiAVObject* a_src, RE::NiAVObject* a_dst) {
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player) return {};
+		const auto guard = player->loadedData.LockRead();
+		const auto* data = *guard;
+		return data && data->data3D ? RE::NiPointer<RE::NiAVObject>(data->data3D.get()) : RE::NiPointer<RE::NiAVObject>{};
+	}
+
+	RE::NiAVObject* TopOf(RE::NiAVObject* a_obj)
+	{
+		for (int depth = 0; a_obj && a_obj->parent && depth < 64; ++depth) a_obj = a_obj->parent;
+		return a_obj;
+	}
+
+	std::string PathOf(RE::NiAVObject* a_obj)
+	{
+		std::string path = NameOf(a_obj);
+		int         depth = 0;
+		for (auto* p = a_obj->parent; p && depth < 24; p = p->parent, ++depth) path += std::string(ComponentOf(p) ? " < *" : " < ") + NameOf(p);
+		return path;
+	}
+
+	// a skeleton without a pose component, or whose component does not run: its nodes are what is drawn
+	struct Plain
+	{
+		RE::NiPointer<RE::NiAVObject> wrist;
+		Pose::Track                   track[Pose::kBones];
+	};
+	Plain g_plain[std::size(g_players)];  // the task's
+
+	void FindSkeletons()
+	{
+		static Clock::time_point next{}, search{};
+		static int               searches = 0;
+		const auto               now = Clock::now();
+		if (now < next) return;
+		if (now - next > 2s) searches = 0, search = now + 1s;  // just taken out: the model needs a moment
+		next = now + 200ms;
+
+		const RE::NiPointer<RE::NiAVObject> roots[3] = { Root(), FirstPerson3D(), Body3D() };
+		RE::NiAVObject*                     holder = nullptr;
+		if (const auto model = PhoneModel()) {
+			holder = model.get();
+		} else if (now >= search && searches < 4) {
+			++searches;
+			search = now + 2s;
+			auto* camera = CameraRoot();
+			for (auto* from : { roots[0].get(), roots[1].get(), roots[2].get(), TopOf(roots[2].get()), TopOf(camera) }) {
+				if (!holder) holder = FindByName(from, kRootName);
+			}
+			if (!holder) {
+				REX::WARN("search: the phone's model is in none of the known scenes");
+				if (searches == 1) {
+					LogTree("1st-person 3D", roots[1].get());
+					LogTree("3D", roots[2].get());
+					LogTree("3D scene", TopOf(roots[2].get()));
+					LogTree("camera scene", TopOf(camera));
+				}
+			}
+		}
+		if (holder) {
+			static const void* logged = nullptr;
+			if (logged != holder) {
+				logged = holder;
+				REX::INFO("search: the phone hangs on {} (* has a pose component)", PathOf(holder));
+			}
+			while (holder && !ComponentOf(holder)) holder = holder->parent;
+		}
+
+		std::lock_guard lk(g_armLock);
+		for (int i = 0; i < 3; ++i) {
+			if (g_players[i] != roots[i].get()) REX::INFO("search: {} is {}", kPlayersNames[i], roots[i] ? PathOf(roots[i].get()) : "none");
+			g_players[i] = roots[i].get();
+		}
+		if (holder) g_players[3] = holder;
+	}
+
+	void PlainTick(bool a_out)
+	{
+		if (!a_out && g_weight <= 0.0F && !g_armLive) return;
+		const RE::NiPointer<RE::NiAVObject> roots[] = { Root(), FirstPerson3D(), Body3D() };
+		const auto                          now = Clock::now();
+		static Clock::time_point            since{};  // taken out
+		if (!a_out) since = now;
+		std::lock_guard lk(g_armLock);
+		g_aimSeated = g_now.Seated();
+		for (std::size_t i = 0; i < std::size(roots); ++i) {
+			auto& plain = g_plain[i];
+			auto* root = roots[i].get();
+			bool  twice = false;
+			for (std::size_t j = 0; j < i; ++j) twice = twice || roots[j].get() == root;
+			const auto component = root ? ComponentOf(root) : 0;
+			const bool runs = std::ranges::any_of(g_arms, [&](const Arm& a) { return a.component == component && a.usable && now - a.updated < 500ms; });
+			// a component gets a moment to show that it runs
+			const bool on = root && !twice && !runs && (!component || now - since > 1s);
+			if (on && a_out && !plain.wrist) {
+				auto* wrist = FindByName(root, "L_Wrist");
+				if (!wrist) continue;
+				plain.wrist = RE::NiPointer<RE::NiAVObject>(wrist);
+				for (auto& t : plain.track) t = {};
+			}
+			if (!plain.wrist) continue;
+
+			Arm   arm;
+			auto* n = plain.wrist.get();
+			for (int b = Pose::kBones - 1; b >= 0 && n; --b, n = n->parent) arm.bone[b] = n;
+			Node own, drawn;
+			if (!n || !EyesNow(own, drawn)) {
+				plain.wrist.reset();
+				continue;
+			}
+			Bones rest;
 			for (int b = 0; b < Pose::kBones; ++b) {
-				if (a_src != a_dst && a_dst == g_arm.bone[b]) {
-					g_arm.source[b] = a_src;
-					++found;
-				}
+				const auto& local = AsNode(arm.bone[b]->local);
+				rest[b] = plain.track[b].Holds(local) ? plain.track[b].anim : local;
 			}
-		});
-		REX::INFO("arm: {} source nodes", found);
-	}
-
-	// Right after the animation update (AnimationManager vtable ID 467920, slot 4): the pose goes into the nodes everything
-	// else is filled from.
-	using AnimUpdate_t = void (*)(void*, void*);
-	AnimUpdate_t g_animUpdateOrig = nullptr;
-
-	void AnimUpdate_Hook(void* a_manager, void* a_data)
-	{
-		g_animUpdateOrig(a_manager, a_data);
-		if (!g_armLive) return;
-		++g_animUpdates;
-		std::lock_guard lk(g_armLock);
-		for (int b = 0; b < Pose::kBones; ++b) {
-			if (g_arm.source[b]) Pose::Apply(AsNode(g_arm.source[b]->local), g_arm.sourceTrack[b], {}, g_pose[b], g_weight, TargetOf(b));
+			const Node  above = AsNode(n->world);
+			const Vec   off = Pose::Sub(Pose::TransOf(above), Pose::TransOf(own));
+			const float weight = on && Pose::Dot(off, off) < kNear * kNear ? g_weight.load() : 0.0F;
+			const bool  had = plain.track[0].have;
+			if (weight > 0.0F || had) {
+				const Bones bones = weight > 0.0F ? Aim(rest, above, own, drawn, weight) : rest;
+				for (int b = 0; b < Pose::kBones; ++b) Pose::Apply(AsNode(arm.bone[b]->local), plain.track[b], {}, {}, weight > 0.0F ? 1.0F : 0.0F, &bones[b]);
+				if (!runs) MoveWorlds(arm, bones, arm.bone[0], above, *reinterpret_cast<const void* const*>(arm.bone[0]));
+			}
+			if (weight > 0.0F && !had) REX::INFO("arm: {} is posed through its nodes", kPlayersNames[i]);
+			if (weight <= 0.0F && (!on || !a_out)) plain.wrist.reset();
 		}
 	}
 
-	void ForgetArm()
+	bool HaveArm()
 	{
-		g_armLive = false;
 		std::lock_guard lk(g_armLock);
-		g_arm = {};
-		g_weight = 0;
-		g_haveTarget = false;
+		const auto      now = Clock::now();
+		return std::ranges::any_of(g_arms, [&](const Arm& a) { return a.usable && (a.player || a.holder) && now - a.updated < 1s; }) ||
+		       std::ranges::any_of(g_plain, [](const Plain& p) { return bool(p.wrist); });
 	}
 
-	// the bones from the clavicle to the wrist
-	bool ChainOf(RE::NiAVObject* (&a_chain)[Pose::kBones])
+	void ForgetArms(bool a_worldGone = false)
 	{
-		auto* n = g_wrist.get();
-		for (int b = Pose::kBones - 1; b >= 0; --b) {
-			if (!n) return false;
-			a_chain[b] = n;
-			n = n->parent;
+		std::lock_guard lk(g_armLock);
+		g_arms.clear();
+		std::ranges::fill(g_players, nullptr);
+		for (auto& p : g_plain) {
+			if (a_worldGone) new (&p.wrist) RE::NiPointer<RE::NiAVObject>();
+			else p.wrist.reset();
+			for (auto& t : p.track) t = {};
 		}
-		return a_chain[0]->parent != nullptr;
 	}
 
-	// The arm's bones for the seat: seen from the lowered eyes, everything is where it is while standing.
-	void AimAtHold(RE::NiAVObject* a_clavicle)  // g_armLock held
-	{
-		auto* camera = CameraRoot();
-		if (!g_hold.have || !camera || !g_now.phoneOut || !g_now.Seated()) return;
-		Node eye = AsNode(camera->world), clavicle{};
-		eye.trans[2] -= g_cameraDrop;
-		Pose::ComposeWorld(eye, g_hold.bone[0], clavicle);
-		std::ranges::copy(g_hold.bone, g_target);
-		g_target[0] = Pose::LocalOf(AsNode(a_clavicle->parent->world), clavicle);
-		g_haveTarget = true;
-	}
-
-	// from the task, while the phone is held standing up
+	// From the task, while the phone is held standing up: the arm whose phone is in front of the eyes is the one seen.
 	bool TakeHold()
 	{
-		RE::NiAVObject* chain[Pose::kBones]{};
-		auto*           camera = CameraRoot();
-		if (!camera || !ChainOf(chain)) return false;
-		const Vec d = Pose::Sub(Pose::TransOf(AsNode(chain[3]->world)), Pose::TransOf(AsNode(camera->world)));
-		if (Pose::Dot(d, d) > 1.5F) return false;
 		std::lock_guard lk(g_armLock);
-		g_hold.bone[0] = Pose::LocalOf(AsNode(camera->world), AsNode(chain[0]->world));
-		// from the world transforms: the pose component fills those alone, the nodes' own locals can be old
-		for (int b = 1; b < Pose::kBones; ++b) g_hold.bone[b] = Pose::LocalOf(AsNode(chain[b - 1]->world), AsNode(chain[b]->world));
-		g_hold.have = true;
-		REX::INFO("hold: taken over from standing");
+		const Arm*      best = nullptr;
+		float           most = 0.5F;  // 60 degrees off the middle at most
+		const auto      now = Clock::now();
+		for (const auto& a : g_arms) {
+			if (!a.usable || !a.holder || !a.seen.have || a.ours || now - a.updated > 500ms) continue;
+			const Vec at = Pose::TransOf(a.phoneIs);
+			if (Pose::Dot(at, at) > 1.5F) continue;
+			const float front = Pose::Norm(at)[1];
+			if (front > most) most = front, best = &a;
+		}
+		if (!best) return false;
+		g_hold = best->seen;
+		REX::INFO("hold: taken over from standing, skeleton {}", best->name);
 		return true;
 	}
 
-	// from the game's task queue: follow the bones above the hand, then pose the nodes
-	void ArmTick(float a_weight)
+	void LogArms()
 	{
-		RE::NiAVObject* chain[Pose::kBones]{};
-		if (!ChainOf(chain)) return;
-
 		std::lock_guard lk(g_armLock);
-		if (!std::ranges::equal(chain, g_arm.bone)) {
-			g_arm = {};
-			std::ranges::copy(chain, g_arm.bone);
-			REX::INFO("arm: {} < {} < {} < {} < {}", NameOf(chain[3]), NameOf(chain[2]), NameOf(chain[1]), NameOf(chain[0]), NameOf(chain[0]->parent));
-			FindComponent();
-			FindSources();
+		const auto      text = [](const Node& a_n) { return std::format("{:.3f} {:.3f} {:.3f}", a_n.trans[0], a_n.trans[2], a_n.trans[1]); };
+		for (auto& a : g_arms) {
+			if (!a.usable || !(a.player || a.holder)) continue;
+			REX::INFO("  arm {}: hand right/up/away {} -> {} | phone {} | posed {} | updates {}", a.name, text(a.wristWas), text(a.wristIs),
+				a.holder ? text(a.phoneIs) : "none", a.ours, std::exchange(a.updates, 1));
 		}
-		AimAtHold(chain[0]);
-		g_weight = a_weight;
-		g_armLive = true;
-		const bool had = Written();
-		ApplyNodes();
-		if (had || a_weight > 0.0F) UpdateWorlds(chain[0], *reinterpret_cast<const void* const*>(chain[0]));
 	}
 
 	// ---- the settings app on the phone ----
-	// Left / Right on a line changes it at once, so everything works with a controller alone. The six values count steps;
-	// the pose itself is changed by the difference, as seen from the eyes at that moment.
+	// Left / Right on a line changes it at once, so everything works with a controller alone. The values count steps, as
+	// seen from the eyes.
 
 	struct Line
 	{
@@ -774,9 +896,7 @@ namespace
 	constexpr int   kEyes = 6;  // the eyes' height; the lines before it are the arm's
 	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 40 }, { "Seite", "links / rechts", 40 }, { "Abstand", "näher / weiter weg", 40 },
 		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 }, { "Blickhöhe", "runter / hoch", 30 } };
-	constexpr float kMoveStep = 0.01F;  // metres
 	constexpr float kEyesStep = 0.02F;
-	constexpr int   kTurnStep = 2;       // degrees
 	int             g_steps[kLineCount]{};
 	Clock::time_point g_saveAt{};  // a change is written a second after the last one
 	bool              g_contact = false;  // the arm was found
@@ -821,13 +941,18 @@ namespace
 		if (g_app >= 0) g_phone->SetPage(g_app, PageJson().c_str());
 	}
 
+	void TakeSteps()
+	{
+		std::lock_guard lk(g_armLock);
+		for (int i = 0; i < kEyes; ++i) g_armSteps[i] = g_steps[i];
+	}
+
 	// kept by the phone for the character being played
 	void SavePose()
 	{
 		std::ostringstream out;
 		{
 			std::lock_guard lk(g_armLock);
-			Pose::Save(out, g_pose);
 			Pose::Save(out, g_hold);
 		}
 		out << "mode " << int(g_mode) << "\nsteps";
@@ -841,7 +966,6 @@ namespace
 
 	void LoadPose()
 	{
-		Pose::ArmPose p;
 		Pose::Hold    hold;
 		int           mode = 0, steps[kLineCount]{};
 		char          text[8192]{};
@@ -850,7 +974,7 @@ namespace
 		} else {
 			std::istringstream in(text);
 			std::string        tag;
-			bool               good = Pose::Load(in, p) && Pose::Load(in, hold) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
+			bool               good = Pose::Load(in, hold) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
 			for (int i = 0; good && i < kLineCount; ++i) {
 				good = bool(in >> steps[i]);
 				steps[i] = std::clamp(steps[i], -kLines[i].limit, kLines[i].limit);
@@ -859,7 +983,6 @@ namespace
 				REX::INFO("pose: loaded, mode {}, eyes {}, hold {}", mode, steps[kEyes], hold.have);
 			} else {
 				REX::WARN("pose: what was saved could not be read, not used");
-				p = {};
 				hold = {};
 				mode = 0;
 				std::ranges::fill(steps, 0);
@@ -867,39 +990,17 @@ namespace
 		}
 		g_mode = Mode(mode);
 		std::ranges::copy(steps, g_steps);
+		TakeSteps();
 		std::lock_guard lk(g_armLock);
-		g_pose = p;
 		g_hold = hold;
-	}
-
-	bool ViewNow(Pose::View& a_view)  // g_armLock held
-	{
-		auto* camera = CameraRoot();
-		if (!camera || !g_arm.bone[3]) return false;
-		// a skeleton far from the camera lives in a space of its own: its root's axes are the view's there
-		const auto root = Root();
-		const Vec  hand = Pose::TransOf(AsNode(g_arm.bone[3]->world)), eye = Pose::TransOf(AsNode(camera->world));
-		const Vec  off = Pose::Sub(hand, eye);
-		a_view = Pose::ViewOf(AsNode(root && Pose::Dot(off, off) > 25.0F ? root->world : camera->world));
-		return true;
 	}
 
 	void SetLine(int a_line, int a_steps)
 	{
 		a_steps = std::clamp(a_steps, -kLines[a_line].limit, kLines[a_line].limit);
-		const int by = a_steps - g_steps[a_line];
-		if (by == 0) return;
-		if (a_line != kEyes) {
-			std::lock_guard lk(g_armLock);
-			Pose::View      view;
-			if (!g_armLive || !ViewNow(view)) {
-				REX::INFO("app: line {} not changed: no arm posed now", a_line);
-				return;
-			}
-			const float amount = a_line < 3 ? by * kMoveStep : by * kTurnStep * std::numbers::pi_v<float> / 180.0F;
-			Pose::Adjust(g_pose, view, AsNode(g_arm.bone[0]->parent->world), AsNode(g_arm.bone[2]->world), a_line, amount);
-		}
+		if (a_steps == g_steps[a_line]) return;
 		g_steps[a_line] = a_steps;
+		TakeSteps();
 		g_saveAt = Clock::now() + 1s;
 	}
 
@@ -928,11 +1029,8 @@ namespace
 				g_saveAt = Clock::now() + 1s;
 				REX::INFO("app: mode {}", int(g_mode));
 			} else if (target == "reset") {
-				{
-					std::lock_guard lk(g_armLock);
-					g_pose = {};
-				}
 				std::ranges::fill(g_steps, 0);
+				TakeSteps();
 				g_saveAt = Clock::now() + 1s;
 			}
 			ShowPage();
@@ -950,28 +1048,15 @@ namespace
 		const Node& c = AsNode(camera->world);
 		const auto  v = Pose::ViewOf(c);
 		const float feet = player->data.location.z;
-		std::string hand = "none";
-		if (g_wrist) {
-			const Vec d = Pose::Sub(Pose::TransOf(AsNode(g_wrist->world)), v.eye);
-			hand = std::format("right {:.3f} up {:.3f} forward {:.3f}", Pose::Dot(d, v.right), Pose::Dot(d, v.up), Pose::Dot(d, v.fwd));
-		}
-		std::string aim = "none";  // how far the hand is from where it should be
-		if (g_haveTarget && g_wrist) {
-			Node w = c, n{};
-			w.trans[2] -= g_cameraDrop;
-			for (const auto& b : g_hold.bone) Pose::ComposeWorld(w, b, n), w = n;
-			const Vec d = Pose::Sub(Pose::TransOf(AsNode(g_wrist->world)), Pose::TransOf(w));
-			aim = std::format("off {:.3f} {:.3f} {:.3f}", d[0], d[1], d[2]);
-		}
 		Vec         drawn{};
 		std::string picture = "?";
 		if (RenderedEye(drawn)) picture = std::format("{:.3f} (off {:.3f} {:.3f})", drawn[2] - feet, drawn[0] - c.trans[0], drawn[1] - c.trans[1]);
 		const auto* lens = DrawnCamera();
-		REX::INFO("{}: eyes own {:.3f} seat {} lowered {:.3f} | camera node {} | in the picture {} | root {} | hand {} | look {:.2f} | arm weight {:.2f} aim {} | updates root {} anim {} pose {}",
+		REX::INFO("{}: eyes own {:.3f} seat {} lowered {:.3f} | camera node {} | in the picture {} | 1st-person root {} | look {:.2f} | arm weight {:.2f} | updates root {} pose {}",
 			a_when, c.trans[2] - feet, g_level.HaveSeat() ? std::format("{:.3f}", g_level.Seat()) : "?", g_level.Drop(),
-			lens ? std::format("{:.3f} local {:.3f} {:.3f} {:.3f}", lens->world.translate.z - feet, lens->local.translate.x, lens->local.translate.y, lens->local.translate.z) : "none",
-			picture, root ? std::format("{:.3f}", root->world.translate.z - feet) : "none", hand, v.fwd[2], g_weight, aim,
-			g_rootUpdates.exchange(0), g_animUpdates.exchange(0), g_poseUpdates.exchange(0));
+			lens ? std::format("{:.3f}", lens->world.translate.z - feet) : "none", picture,
+			root ? std::format("{:.3f}", root->world.translate.z - feet) : "none", v.fwd[2], g_weight.load(), g_rootUpdates.exchange(0), g_poseUpdates.exchange(0));
+		LogArms();
 	}
 
 	// ---- the height of the eyes, from the task ----
@@ -1038,9 +1123,9 @@ namespace
 			}
 		}
 
-		// the weight eases in and out over 0.35 s; the arm is let go once the pose is out of every copy of the bones
+		// the weight eases in and out over 0.35 s; the arms are let go a second later
 		static float             weight = 0;
-		static Clock::time_point last = now, letGo{};
+		static Clock::time_point last = now;
 		const float              dt = std::min(0.1F, std::chrono::duration<float>(now - last).count());
 		last = now;
 		const bool out = g_now.phoneOut;
@@ -1049,9 +1134,9 @@ namespace
 			LoadPose();
 			ShowPage();
 		}
-		const bool want = out && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
-		if (out) FindWrist();
-		const bool contact = g_wrist && g_wrist->parent;
+		const bool want = out && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
+		if (out) FindSkeletons();
+		const bool contact = HaveArm();
 		if (contact != g_contact || want != g_active) {
 			g_contact = contact;
 			g_active = want;
@@ -1063,9 +1148,11 @@ namespace
 		}
 		// a while after it was taken out standing, before our pose could be on the arm
 		static float held = 0;
-		held = out && contact && !g_now.Seated() && !g_armLive && g_now.camera == int(RE::CameraState::kFirstPerson) ? held + dt : 0.0F;
-		if (held > 1.5F && held < 1.8F && TakeHold()) {
-			held = 1.8F;
+		held = out && contact && !g_now.Seated() && g_weight <= 0.0F && g_now.camera == int(RE::CameraState::kFirstPerson) ? held + dt : 0.0F;
+		static bool taken = false;
+		if (held <= 0.0F) taken = false;
+		if (held > 1.5F && held < 6.0F && !taken && TakeHold()) {
+			taken = true;
 			g_saveAt = now + 1s;
 			ShowPage();
 		}
@@ -1086,27 +1173,13 @@ namespace
 				}
 			}
 		}
-		if (!contact) {
-			weight = 0;
-			if (g_armLive) ForgetArm();
-			return;
-		}
-		if (weight > 0.0F || want) {
-			letGo = {};
-			ArmTick(weight * weight * (3.0F - 2.0F * weight));
-		} else if (g_armLive) {
-			if (letGo == Clock::time_point{}) letGo = now + 500ms;
-			ArmTick(0.0F);
-			bool written = false;
-			{
-				std::lock_guard lk(g_armLock);
-				written = Written();
-			}
-			if (!written || now >= letGo) ForgetArm();
-		} else if (!out) {
-			g_wrist.reset();  // looked up again when the phone comes out: the skeleton may be another one by then
-			g_contact = false;
-		}
+		g_weight = weight * weight * (3.0F - 2.0F * weight);
+		PlainTick(out);
+		// the hooks keep looking until our pose is out of every arm
+		static float rest = 10;
+		rest = out || weight > 0.0F ? 0.0F : rest + dt;
+		g_armLive = rest < 1.0F;
+		if (!g_armLive) ForgetArms();
 	}
 
 	// The scene the bones live in goes away with a load. The model's reference is dropped without a release: a release
@@ -1114,12 +1187,13 @@ namespace
 	void OnWorldGone()
 	{
 		g_worldGone = true;
-		ForgetArm();
+		g_armLive = false;
+		g_weight = 0.0F;
+		ForgetArms(true);
 		{
 			std::lock_guard lk(g_captureLock);
 			new (&g_captured) RE::NiPointer<RE::NiAVObject>();
 		}
-		new (&g_wrist) RE::NiPointer<RE::NiAVObject>();
 		{
 			std::lock_guard lk(g_rootLock);
 			new (&g_root) RE::NiPointer<RE::NiAVObject>();
@@ -1155,10 +1229,10 @@ namespace
 		}
 		g_attachOrig = reinterpret_cast<Attach_t>(REL::GetTrampoline().write_call<5>(site, Attach_Hook));
 
-		auto** slot = reinterpret_cast<void**>(REL::ID(467920).address()) + 4;
-		g_animUpdateOrig = reinterpret_cast<AnimUpdate_t>(*slot);
-		void* old = nullptr;
-		if (!PatchSlot(slot, reinterpret_cast<void*>(&AnimUpdate_Hook), old)) REX::ERROR("hooks: the animation update could not be hooked");
+		void*  old = nullptr;
+		auto** pose = reinterpret_cast<void**>(RE::VTABLE::BGSModelNode[0].address()) + 2;
+		g_poseOrig = reinterpret_cast<PoseUpdate_t>(*pose);  // first: the hook can run at once on another thread
+		if (!PatchSlot(pose, reinterpret_cast<void*>(&PoseUpdate_Hook), old)) REX::ERROR("hooks: the skeletons' pose could not be hooked");
 
 		const auto update = REL::ID(102725).address() + 0x161;
 		if (*reinterpret_cast<const std::uint8_t*>(update) == 0xE8) {
