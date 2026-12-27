@@ -149,24 +149,11 @@ namespace Pose
 		Vec eye{}, right{}, up{}, fwd{};
 	};
 
-	// From the camera's transform, whose rows are its axes. Which axis is which is read off the scene: up is the one
-	// closest to the vertical, forward the other one that points more towards the object in the hand.
-	inline View ViewOf(const Node& a_camera, const Vec& a_object)
+	// From the camera's transform, whose rows are its axes: right, forward, up.
+	inline View ViewOf(const Node& a_camera)
 	{
 		const Mat axes = RotOf(a_camera);
-		View      v;
-		v.eye = TransOf(a_camera);
-		const Vec to = Norm(Sub(a_object, v.eye));
-		int       u = 0;
-		for (int i = 1; i < 3; ++i) {
-			if (std::fabs(axes[i][2]) > std::fabs(axes[u][2])) u = i;
-		}
-		const int a = (u + 1) % 3, b = (u + 2) % 3;
-		const int f = std::fabs(Dot(axes[a], to)) >= std::fabs(Dot(axes[b], to)) ? a : b;
-		v.up = Scale(axes[u], axes[u][2] >= 0 ? 1.0F : -1.0F);
-		v.fwd = Scale(axes[f], Dot(axes[f], to) >= 0 ? 1.0F : -1.0F);
-		v.right = Cross(v.fwd, v.up);
-		return v;
+		return { TransOf(a_camera), axes[0], axes[2], axes[1] };
 	}
 
 	// The six adjustments: 0 up, 1 right, 2 away from the eyes (a_amount in metres), 3 tilt, 4 turn, 5 roll (radians) as

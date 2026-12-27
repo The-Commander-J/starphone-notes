@@ -1,4 +1,5 @@
-// StarPhone Seat (test build): an own arm pose for StarPhone Pro Max while the player sits, set in an app on the phone.
+// StarPhone Seat (test build): keeps the eyes at seat height while StarPhone Pro Max is used sitting, and gives the arm a
+// pose of its own there. Both are set in an app on the phone.
 // The phone's own files stay as they are.
 //
 // The way the arm bones are found and posed comes from tuner.cpp of StarPhone Pro Max (Stevenzsc, GPL-3.0), where it
@@ -9,16 +10,20 @@
 #include "SFSE/SFSE.h"
 
 #include "StarPhoneAPI.h"
+#include "eyes.h"
 #include "pose.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
-#include <fstream>
+#include <format>
+#include <iterator>
 #include <mutex>
 #include <new>
 #include <numbers>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -29,7 +34,7 @@ namespace
 	using Pose::Node;
 	using Pose::Vec;
 
-	constexpr const char* kPosePath = "Data\\SFSE\\Plugins\\StarPhoneSeat_pose.txt";
+	constexpr const char* kStoreKey = "pose";  // in the phone's store, per character
 	constexpr const char* kRootName = "PhoneAnimObjectRoot";  // the phone's model root
 
 	enum class Mode
@@ -109,6 +114,8 @@ namespace
 			return shipHud || (camera >= RE::CameraState::kFlight && camera <= RE::CameraState::kShipCombatOrbit);
 		}
 		bool Seated() const { return occupied != 0 || Flying(); }
+		// neither sitting down (0x0800) nor standing up (0x1800); seen in the log of 0.2.0
+		bool Settled() const { return occupied != 0 && !Flying() && (state2 & 0x1800) == 0x1000; }
 	} g_now;
 
 	Situation Look()
@@ -193,9 +200,7 @@ namespace
 		return *reinterpret_cast<RE::NiAVObject* const* const*>(base + 0x138);
 	}
 
-	// ---- the hand that holds the phone ----
-	// The attach hook alone did not find it in the first test, so there are more ways, tried in this order: the model from
-	// the hook; the model by name in the scene; the 1st-person bones in the player's copy pairs; the bone by name.
+	std::atomic_bool g_worldGone{ false };  // a load, or leaving: until a load succeeded
 
 	RE::NiAVObject* FindByName(RE::NiAVObject* a_top, const char* a_name)
 	{
@@ -206,25 +211,145 @@ namespace
 		return reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_top))[0x1F0 / 8])(a_top, &name);
 	}
 
-	RE::NiAVObject* TopOf(RE::NiAVObject* a_obj)
-	{
-		for (int d = 0; a_obj && a_obj->parent && d < 64; ++d) a_obj = a_obj->parent;
-		return a_obj;
-	}
-
 	RE::NiAVObject* CameraRoot()
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
 		return cam && cam->cameraRoot ? cam->cameraRoot.get() : nullptr;
 	}
 
-	RE::NiAVObject* PlayerModel()
+	// ---- the player's own 1st-person skeleton ----
+	// The player's 3D update (ID 102725) calls ID 102618 (actor, dt, root, camera, first person, ...) at +0x161 for the
+	// 1st-person skeleton; the argument is its root. 0.2.0 searched the whole scene for the bone and took somebody else's.
+	// StarPhone hooks the same call; the two chain in either order.
+
+	using Update3D_t = void (*)(void*, float, void*, void*, char, char, std::uint8_t);
+	Update3D_t                    g_update3DOrig = nullptr;
+	std::mutex                    g_rootLock;
+	RE::NiPointer<RE::NiAVObject> g_root;
+	Pose::Track                   g_rootTrack;
+	std::atomic<float>            g_rootDrop{ 0 };  // metres, from the task
+	std::atomic<float>            g_rootZ{ 0 };     // the root as drawn
+	std::atomic_uint32_t          g_rootUpdates{ 0 };
+
+	bool InGameImage(std::uintptr_t a_addr)
 	{
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player) return nullptr;
-		const auto  guard = player->loadedData.LockRead();
-		const auto* data = *guard;
-		return data && data->data3D ? data->data3D.get() : nullptr;
+		static const auto base = reinterpret_cast<std::uintptr_t>(REX::W32::GetModuleHandleW(nullptr));
+		static const auto size = ReadAt<std::uint32_t>(base + ReadAt<std::uint32_t>(base + 0x3C) + 0x50);  // SizeOfImage
+		return a_addr >= base && a_addr < base + size;
+	}
+
+	// a scene object: its functions are the game's, its transform is a sane one
+	RE::NiAVObject* AsObject(std::uintptr_t a_addr)
+	{
+		const auto vtbl = ReadPtr(a_addr);
+		if (!InGameImage(vtbl) || !InGameImage(ReadPtr(vtbl + 0x1F0))) return nullptr;
+		auto* const obj = reinterpret_cast<RE::NiAVObject*>(a_addr);
+		const auto  x = ReadAt<Node>(reinterpret_cast<std::uintptr_t>(&obj->local));
+		const float row = Pose::Dot(Pose::RotOf(x)[0], Pose::RotOf(x)[0]);
+		return row > 0.9F && row < 1.1F && x.scale > 0.01F && x.scale < 100.0F ? obj : nullptr;
+	}
+
+	// a move straight down in the world, as the object's own transform needs it
+	Pose::Offset Down(const RE::NiAVObject* a_obj, float a_drop)
+	{
+		Pose::Offset o;
+		o.trans = { 0, 0, -a_drop };
+		if (const auto* parent = a_obj->parent) {
+			const auto& p = reinterpret_cast<const Node&>(parent->world);
+			o.trans = Pose::Scale(Pose::Mul(Pose::RotOf(p), o.trans), 1.0F / (p.scale > 1e-6F ? p.scale : 1.0F));
+		}
+		return o;
+	}
+
+	void Update3D_Hook(void* a_actor, float a_dt, void* a_root, void* a_camera, char a_first, char a_flag, std::uint8_t a_7)
+	{
+		RE::NiAVObject* root = nullptr;
+		if (a_first && !g_worldGone && a_actor == RE::PlayerCharacter::GetSingleton()) {
+			const auto arg = reinterpret_cast<std::uintptr_t>(a_root);
+			root = AsObject(arg);
+			if (!root) root = AsObject(ReadPtr(arg));  // in case it is a pointer to the pointer
+			static bool warned = false;
+			if (!root && a_root && !warned) {
+				warned = true;
+				REX::WARN("root: the 1st-person update's argument is no scene object");
+			}
+		}
+		if (root) {
+			std::lock_guard lk(g_rootLock);
+			if (root != g_root.get()) {
+				g_root = RE::NiPointer<RE::NiAVObject>(root);
+				g_rootTrack = {};
+				REX::INFO("root: '{}' below '{}'", NameOf(root), root->parent ? NameOf(root->parent) : "nothing");
+			}
+			const float drop = g_rootDrop;
+			Pose::Apply(AsNode(root->local), g_rootTrack, {}, Down(root, drop), drop != 0.0F ? 1.0F : 0.0F);
+		}
+		g_update3DOrig(a_actor, a_dt, a_root, a_camera, a_first, a_flag, a_7);
+		if (root) {
+			g_rootZ = root->world.translate.z;
+			++g_rootUpdates;
+		}
+	}
+
+	RE::NiPointer<RE::NiAVObject> Root()
+	{
+		std::lock_guard lk(g_rootLock);
+		return g_root;
+	}
+
+	// ---- the eyes ----
+	// The camera is moved after the 1st-person state (vtable slot 12) and the camera itself (slot 3) made their update.
+	// Both ends do the same; the second one finds the first one's work and leaves it.
+
+	std::mutex         g_cameraLock;
+	const void*        g_cameraNode = nullptr;
+	Pose::Track        g_cameraLocal, g_cameraWorld;
+	std::atomic<float> g_cameraDrop{ 0 };  // metres, from the task
+	std::atomic<float> g_cameraZ{ 0 };     // the game's own height of the camera, without the drop
+	std::atomic_bool   g_cameraSeen{ false };
+
+	void LowerCamera()
+	{
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		auto* node = CameraRoot();
+		if (g_worldGone || !cam || !node || !cam->currentState) return;
+		std::lock_guard lk(g_cameraLock);
+		if (node != g_cameraNode || !cam->QCameraEquals(RE::CameraState::kFirstPerson)) {
+			g_cameraNode = node;
+			g_cameraLocal = g_cameraWorld = {};
+		}
+		Node&       world = AsNode(node->world);
+		const bool  had = g_cameraWorld.have;
+		const float drop = cam->QCameraEquals(RE::CameraState::kFirstPerson) ? g_cameraDrop.load() : 0.0F;
+		const float weight = drop != 0.0F ? 1.0F : 0.0F;
+		g_cameraZ = g_cameraWorld.Holds(world) ? g_cameraWorld.anim.trans[2] : world.trans[2];
+		g_cameraSeen = true;
+		if (!had && weight == 0.0F) return;
+		Pose::Offset down;
+		down.trans = { 0, 0, -drop };
+		Pose::Apply(world, g_cameraWorld, {}, down, weight);
+		Pose::Apply(AsNode(node->local), g_cameraLocal, {}, Down(node, drop), weight);
+		std::uint16_t count = 0;
+		auto* const*  kids = Children(node, count);
+		for (std::uint16_t i = 0; kids && i < count && i < 16; ++i) {
+			if (kids[i]) Pose::ComposeWorld(world, AsNode(kids[i]->local), AsNode(kids[i]->world));
+		}
+	}
+
+	using ViewUpdate_t = std::uintptr_t (*)(void*, void*, void*, void*);
+	ViewUpdate_t g_stateOrig = nullptr, g_cameraOrig = nullptr;
+
+	std::uintptr_t State_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
+	{
+		const auto r = g_stateOrig(a_1, a_2, a_3, a_4);
+		LowerCamera();
+		return r;
+	}
+	std::uintptr_t Camera_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
+	{
+		const auto r = g_cameraOrig(a_1, a_2, a_3, a_4);
+		LowerCamera();
+		return r;
 	}
 
 	// the player's copy pairs { source, target } of the 1st-person arms: count at +0x1038, array at +0x1040
@@ -268,48 +393,30 @@ namespace
 		REX::INFO("search: hand '{}' found through {}", NameOf(a_wrist), a_via);
 	}
 
-	// from the task, while the phone is out
+	// From the task, while the phone is out: only below the player's own 1st-person skeleton.
 	void FindWrist()
 	{
 		if (const auto model = PhoneModel(); model && model->parent->parent) {
 			SetWrist(model->parent->parent, "the attach hook");
 			return;
 		}
-		if (g_wrist && g_wrist->parent) return;
 		static Clock::time_point next{};
 		const auto               now = Clock::now();
-		if (now < next) return;
+		if ((g_wrist && g_wrist->parent) || now < next) return;
 		next = now + 500ms;
 
-		auto* const body = TopOf(PlayerModel());
-		auto* const view = TopOf(CameraRoot());
-		for (auto* top : { view, body }) {
-			auto* model = FindByName(top, kRootName);
-			if (model && model->parent && model->parent->parent) {
-				SetWrist(model->parent->parent, "the phone's name in the scene");
-				return;
-			}
-		}
-		RE::NiAVObject* wrist = nullptr;
-		const auto      pairs = ForPairs([&](RE::NiAVObject*, RE::NiAVObject* a_dst) {
-            if (!wrist && std::strcmp(NameOf(a_dst), "L_Wrist") == 0) wrist = a_dst;
-        });
-		if (wrist) {
-			SetWrist(wrist, "the player's bone pairs");
-			return;
-		}
-		for (auto* top : { view, body }) {
-			if (auto* bone = FindByName(top, "L_AnimObject1"); bone && bone->parent) {
-				SetWrist(bone->parent, "the bone's name in the scene");
-				return;
-			}
-		}
-		if (!g_searchLogged) {
+		const auto root = Root();
+		if (!root) return;
+		if (auto* model = FindByName(root.get(), kRootName); model && model->parent && model->parent->parent) {
+			SetWrist(model->parent->parent, "the phone's name");
+		} else if (auto* bone = FindByName(root.get(), "L_AnimObject1"); bone && bone->parent) {
+			SetWrist(bone->parent, "the bone L_AnimObject1");
+		} else if (auto* wrist = FindByName(root.get(), "L_Wrist")) {
+			SetWrist(wrist, "its own name");
+		} else if (!g_searchLogged) {
 			g_searchLogged = true;
-			REX::WARN("search: hand not found; {} bone pairs", pairs);
-			LogTree("scene of the player's model", body);
-			LogTree("scene of the camera", view);
-			LogTree("camera", CameraRoot());
+			REX::WARN("search: no hand below the 1st-person skeleton");
+			LogTree("1st-person skeleton", root.get());
 		}
 	}
 
@@ -609,25 +716,41 @@ namespace
 		const char* sub;
 		int         limit;  // steps either way
 	};
-	constexpr Line  kLines[6] = { { "Höhe", "runter / hoch", 80 }, { "Seite", "links / rechts", 80 }, { "Abstand", "näher / weiter weg", 80 },
-		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 } };
+	constexpr int   kLineCount = 7;
+	constexpr int   kEyes = 6;  // the eyes' height; the lines before it are the arm's
+	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 80 }, { "Seite", "links / rechts", 80 }, { "Abstand", "näher / weiter weg", 80 },
+		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 }, { "Blickhöhe", "runter / hoch", 80 } };
 	constexpr float kMoveStep = 0.005F;  // metres
+	constexpr float kEyesStep = 0.01F;
 	constexpr int   kTurnStep = 2;       // degrees
-	int             g_steps[6]{};
+	int             g_steps[kLineCount]{};
 	Clock::time_point g_saveAt{};  // a change is written a second after the last one
 	bool              g_contact = false;  // the arm was found
 	bool              g_active = false;   // the pose is on it now: only then the lines can be changed
+
+	std::atomic_bool  g_loaded = false;   // this character's settings were read
+
+	Eyes::Level g_level;  // the task's
+
+	std::string EyesText()
+	{
+		const int cm = int(std::lround(g_level.Drop() * 100.0F));
+		if (!g_active || !g_cameraSeen) return "unverändert";
+		return cm > 0 ? "um " + std::to_string(cm) + " cm gesenkt" : cm < 0 ? "um " + std::to_string(-cm) + " cm angehoben" : "unverändert";
+	}
 
 	std::string PageJson()
 	{
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
 		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : g_active ? "erfasst, Haltung aktiv" : "erfasst, Haltung ruht") + R"("]},)";
+		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
 		p += R"({"choice":["Automatisch","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
 		     std::to_string(int(g_mode)) + "},";
-		for (int i = 0; i < 6; ++i) {
+		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
 			const int   v = g_steps[i];
 			std::string value;
-			if (i < 3) value = std::to_string(std::abs(v) / 2) + (v % 2 ? ",5" : "") + " cm";
+			if (i == kEyes) value = std::to_string(std::abs(v)) + " cm";
+			else if (i < 3) value = std::to_string(std::abs(v) / 2) + (v % 2 ? ",5" : "") + " cm";
 			else value = std::to_string(std::abs(v) * kTurnStep) + "°";
 			if (v) value = (v < 0 ? "-" : "+") + value;
 			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
@@ -635,7 +758,7 @@ namespace
 			     std::to_string(v) + "},";
 		}
 		p += R"({"link":"Zurücksetzen","to":"reset","sub":"Haltung ohne Anpassung"},)";
-		p += R"({"note":"Automatisch wirkt nur im Sitzen. Änderungen werden übernommen."}]})";
+		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und wirkt nur im Sitzen. Änderungen werden übernommen."}]})";
 		return p;
 	}
 
@@ -644,9 +767,10 @@ namespace
 		if (g_app >= 0) g_phone->SetPage(g_app, PageJson().c_str());
 	}
 
+	// kept by the phone for the character being played
 	void SavePose()
 	{
-		std::ofstream out(kPosePath, std::ios::trunc);
+		std::ostringstream out;
 		{
 			std::lock_guard lk(g_armLock);
 			Pose::Save(out, g_pose);
@@ -654,42 +778,51 @@ namespace
 		out << "mode " << int(g_mode) << "\nsteps";
 		for (int v : g_steps) out << ' ' << v;
 		out << '\n';
-		out.flush();
-		if (out) REX::INFO("pose: saved, steps {} {} {} {} {} {}", g_steps[0], g_steps[1], g_steps[2], g_steps[3], g_steps[4], g_steps[5]);
-		else REX::ERROR("pose: could not write {}", kPosePath);
+		std::string steps;
+		for (int v : g_steps) steps += " " + std::to_string(v);
+		if (g_phone->StoreSet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, out.str().c_str()) == 0) REX::INFO("pose: saved, steps{}", steps);
+		else REX::ERROR("pose: the phone did not save it");
 	}
 
 	void LoadPose()
 	{
-		std::ifstream in(kPosePath);
-		if (!in) {
-			REX::INFO("pose: none saved yet");
-			return;
-		}
 		Pose::ArmPose p;
-		if (!Pose::Load(in, p)) {
-			REX::WARN("pose: {} could not be read, not used", kPosePath);
-			return;
-		}
-		std::string tag;
-		int         mode = 0;
-		if (in >> tag >> mode && tag == "mode" && mode >= 0 && mode <= 2) g_mode = Mode(mode);
-		if (in >> tag && tag == "steps") {
-			for (int i = 0; i < 6; ++i) {
-				int v = 0;
-				if (in >> v) g_steps[i] = std::clamp(v, -kLines[i].limit, kLines[i].limit);
+		int           mode = 0, steps[kLineCount]{};
+		char          text[4096]{};
+		if (g_phone->StoreGet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, text, sizeof(text)) < 0) {
+			REX::INFO("pose: none saved for this character");
+		} else {
+			std::istringstream in(text);
+			std::string        tag;
+			bool               good = Pose::Load(in, p) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
+			for (int i = 0; good && i < kLineCount; ++i) {
+				good = bool(in >> steps[i]);
+				steps[i] = std::clamp(steps[i], -kLines[i].limit, kLines[i].limit);
+			}
+			if (good) {
+				REX::INFO("pose: loaded, mode {}, eyes {}", mode, steps[kEyes]);
+			} else {
+				REX::WARN("pose: what was saved could not be read, not used");
+				p = {};
+				mode = 0;
+				std::ranges::fill(steps, 0);
 			}
 		}
+		g_mode = Mode(mode);
+		std::ranges::copy(steps, g_steps);
 		std::lock_guard lk(g_armLock);
 		g_pose = p;
-		REX::INFO("pose: loaded, mode {}", int(g_mode));
 	}
 
 	bool ViewNow(Pose::View& a_view)  // g_armLock held
 	{
 		auto* camera = CameraRoot();
 		if (!camera || !g_arm.bone[3]) return false;
-		a_view = Pose::ViewOf(AsNode(camera->world), Pose::TransOf(AsNode(g_arm.bone[3]->world)));
+		// a skeleton far from the camera lives in a space of its own: its root's axes are the view's there
+		const auto root = Root();
+		const Vec  hand = Pose::TransOf(AsNode(g_arm.bone[3]->world)), eye = Pose::TransOf(AsNode(camera->world));
+		const Vec  off = Pose::Sub(hand, eye);
+		a_view = Pose::ViewOf(AsNode(root && Pose::Dot(off, off) > 25.0F ? root->world : camera->world));
 		return true;
 	}
 
@@ -698,7 +831,7 @@ namespace
 		a_steps = std::clamp(a_steps, -kLines[a_line].limit, kLines[a_line].limit);
 		const int by = a_steps - g_steps[a_line];
 		if (by == 0) return;
-		{
+		if (a_line != kEyes) {
 			std::lock_guard lk(g_armLock);
 			Pose::View      view;
 			if (!g_armLive || !ViewNow(view)) {
@@ -715,7 +848,7 @@ namespace
 	// "adj:<line>:..." -> line, else -1
 	int LineOf(const std::string& a_target)
 	{
-		return a_target.size() >= 5 && a_target.starts_with("adj:") && a_target[4] >= '0' && a_target[4] <= '5' ? a_target[4] - '0' : -1;
+		return a_target.size() >= 5 && a_target.starts_with("adj:") && a_target[4] >= '0' && a_target[4] <= '6' ? a_target[4] - '0' : -1;
 	}
 
 	std::int32_t OnEvent(void*, const StarPhoneEvent* a_event)
@@ -749,38 +882,99 @@ namespace
 		return 0;
 	}
 
-	// where the hand is, seen from the eyes: the same numbers standing and seated show how far the pose is off
-	void LogPlace()
+	// heights of everything, and where the hand is as seen from the eyes
+	void LogPlace(const char* a_when)
 	{
-		auto* camera = CameraRoot();
-		if (!camera || !g_wrist) return;
+		auto*      camera = CameraRoot();
+		auto*      player = RE::PlayerCharacter::GetSingleton();
+		const auto root = Root();
+		if (!camera || !player) return;
 		const Node& c = AsNode(camera->world);
-		const Vec   at = Pose::TransOf(AsNode(g_wrist->world));
-		const auto  v = Pose::ViewOf(c, at);
-		const Vec   d = Pose::Sub(at, v.eye);
-		REX::INFO("place: hand right {:.3f} up {:.3f} forward {:.3f} | level {:.2f} | weight {:.2f} | updates anim {} pose {} | camera {:.2f} {:.2f} {:.2f} / {:.2f} {:.2f} {:.2f} / {:.2f} {:.2f} {:.2f}",
-			Pose::Dot(d, v.right), Pose::Dot(d, v.up), Pose::Dot(d, v.fwd), v.fwd[2], g_weight, g_animUpdates.exchange(0), g_poseUpdates.exchange(0),
-			c.rot[0][0], c.rot[0][1], c.rot[0][2], c.rot[1][0], c.rot[1][1], c.rot[1][2], c.rot[2][0], c.rot[2][1], c.rot[2][2]);
+		const auto  v = Pose::ViewOf(c);
+		const float feet = player->data.location.z;
+		std::string hand = "none";
+		if (g_wrist) {
+			const Vec d = Pose::Sub(Pose::TransOf(AsNode(g_wrist->world)), v.eye);
+			hand = std::format("right {:.3f} up {:.3f} forward {:.3f}", Pose::Dot(d, v.right), Pose::Dot(d, v.up), Pose::Dot(d, v.fwd));
+		}
+		REX::INFO("{}: eyes {:.3f} (own {:.3f}, seat {}) | lowered {:.3f}: camera {:.3f} root {:.3f}, way {}{} | root {} | hand {} | look {:.2f} | arm weight {:.2f} | updates root {} anim {} pose {}",
+			a_when, c.trans[2] - feet, g_cameraZ - feet, g_level.HaveSeat() ? std::format("{:.3f}", g_level.Seat()) : "?", g_level.Drop(),
+			g_cameraDrop.load(), g_rootDrop.load(), int(g_level.GetWay()), g_level.Decided() ? "" : "?",
+			root ? std::format("{:.3f} {:.3f} {:.3f}", root->world.translate.x - c.trans[0], root->world.translate.y - c.trans[1], root->world.translate.z - feet) : "none",
+			hand, v.fwd[2], g_weight, g_rootUpdates.exchange(0), g_animUpdates.exchange(0), g_poseUpdates.exchange(0));
+	}
+
+	// ---- the height of the eyes, from the task ----
+
+	bool g_levelStale = false;
+
+	void EyesTick(float a_dt)
+	{
+		if (g_levelStale) {
+			g_levelStale = false;
+			g_level.Forget();
+		}
+		auto* camera = CameraRoot();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!g_cameraSeen || !camera || !player || g_now.camera != int(RE::CameraState::kFirstPerson)) {
+			g_level.Update({ .dt = a_dt });  // no seat, no weight
+			g_cameraDrop = g_rootDrop = 0.0F;
+			return;
+		}
+		static float weight = 0, own = 0, away = 10;  // own: the player's setting, only while the phone is out
+		static Vec   lastLook{};
+		away = g_now.phoneOut ? 0.0F : away + a_dt;
+		// a little longer than the phone is out: the eyes come down slowly while it is put away
+		const bool want = g_mode != Mode::kOff && ((g_now.phoneOut && (g_now.Settled() || g_mode == Mode::kOn)) || (g_now.Settled() && away < 2.5F));
+		weight = std::clamp(weight + (want ? a_dt / 0.1F : -a_dt / 0.35F), 0.0F, 1.0F);
+
+		own = std::clamp(own + (want && g_now.phoneOut ? a_dt : -a_dt) / 0.35F, 0.0F, 1.0F);
+
+		const float feet = player->data.location.z;
+		const Node& c = AsNode(camera->world);
+		const Vec   look = Pose::ViewOf(c).fwd, turned = Pose::Sub(look, lastLook);
+		lastLook = look;
+		Eyes::Input in;
+		in.phone = g_now.phoneOut;
+		in.seated = g_now.Settled();
+		in.still = Pose::Dot(turned, turned) < 1e-4F;
+		if (const auto root = Root()) {
+			const Vec off = Pose::Sub(Pose::TransOf(AsNode(root->world)), Pose::TransOf(c));
+			in.haveRoot = true;
+			in.apart = Pose::Dot(off, off) > 25.0F;
+		}
+		in.weight = weight;
+		in.raise = g_steps[kEyes] * kEyesStep * own * own * (3.0F - 2.0F * own);
+		in.camera = g_cameraZ - feet;
+		in.root = g_rootZ - feet;
+		in.dt = a_dt;
+		const bool was = g_level.Decided();
+		g_level.Update(in);
+		g_cameraDrop = g_level.CameraDrop();
+		g_rootDrop = g_level.RootDrop();
+		if (g_level.Decided() && !was) REX::INFO("eyes: way {}{}", int(g_level.GetWay()), in.apart ? " (the skeleton is in a space of its own)" : "");
 	}
 
 	// ---- every frame ----
-
-	std::atomic_bool g_worldGone{ false };  // a load, or leaving: until a load succeeded
 
 	void Tick()
 	{
 		if (g_worldGone) return;
 		const auto now = Clock::now();
 
-		static Clock::time_point nextLook{}, nextPlace{};
+		static Clock::time_point nextLook{}, nextPlace{}, closeUntil{};
 		if (now >= nextLook) {
-			nextLook = now + 100ms;
+			nextLook = now + 50ms;
 			const auto s = Look();
 			if (s != g_now) {
 				// the state bits change with every step: they are logged with the rest, not on their own
 				auto was = g_now;
 				was.state1 = s.state1, was.state2 = s.state2;
 				if (was != s) LogSituation(s);
+				if (was.phoneOut != s.phoneOut || was.occupied != s.occupied) {
+					closeUntil = now + 3s;  // a closer look at how the heights change
+					nextPlace = now;
+				}
 				g_now = s;
 			}
 		}
@@ -791,19 +985,40 @@ namespace
 		const float              dt = std::min(0.1F, std::chrono::duration<float>(now - last).count());
 		last = now;
 		const bool out = g_now.phoneOut;
+		if (out && !g_loaded) {
+			g_loaded = true;
+			LoadPose();
+			ShowPage();
+		}
 		const bool want = out && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
 		if (out) FindWrist();
 		const bool contact = g_wrist && g_wrist->parent;
-		if (contact != g_contact || (contact && want) != g_active) {
+		if (contact != g_contact || want != g_active) {
 			g_contact = contact;
-			g_active = contact && want;
+			g_active = want;
 			ShowPage();
 		}
 		if (g_saveAt != Clock::time_point{} && now >= g_saveAt) {
 			g_saveAt = {};
-			SavePose();
+			if (g_loaded) SavePose();  // not into another character that was loaded meanwhile
 		}
 		weight = std::clamp(weight + (want ? dt : -dt) / 0.35F, 0.0F, 1.0F);
+		EyesTick(dt);
+		if ((out || now < closeUntil) && now >= nextPlace) {
+			nextPlace = now + (now < closeUntil ? 250ms : 3000ms);
+			LogPlace(out ? "phone out" : g_now.Settled() ? "seated" : "standing");
+		}
+		if (out) {
+			static std::string       shown;
+			static Clock::time_point nextShow{};
+			if (now >= nextShow) {
+				nextShow = now + 1s;
+				if (auto text = EyesText(); text != shown) {
+					shown = text;
+					ShowPage();
+				}
+			}
+		}
 		if (!contact) {
 			weight = 0;
 			if (g_armLive) ForgetArm();
@@ -825,10 +1040,6 @@ namespace
 			g_wrist.reset();  // looked up again when the phone comes out: the skeleton may be another one by then
 			g_contact = false;
 		}
-		if (out && now >= nextPlace) {
-			nextPlace = now + 3s;
-			LogPlace();
-		}
 	}
 
 	// The scene the bones live in goes away with a load. The model's reference is dropped without a release: a release
@@ -842,6 +1053,20 @@ namespace
 			new (&g_captured) RE::NiPointer<RE::NiAVObject>();
 		}
 		new (&g_wrist) RE::NiPointer<RE::NiAVObject>();
+		{
+			std::lock_guard lk(g_rootLock);
+			new (&g_root) RE::NiPointer<RE::NiAVObject>();
+			g_rootTrack = {};
+		}
+		{
+			std::lock_guard lk(g_cameraLock);
+			g_cameraNode = nullptr;
+			g_cameraLocal = g_cameraWorld = {};
+		}
+		g_cameraDrop = g_rootDrop = 0.0F;
+		g_cameraSeen = false;
+		g_levelStale = true;
+		g_loaded = false;  // maybe another character next
 	}
 
 	class SaveLoadSink : public RE::BSTEventSink<RE::SaveLoadEvent>
@@ -874,6 +1099,22 @@ namespace
 		g_animUpdateOrig = reinterpret_cast<AnimUpdate_t>(*slot);
 		void* old = nullptr;
 		if (!PatchSlot(slot, reinterpret_cast<void*>(&AnimUpdate_Hook), old)) REX::ERROR("hooks: the animation update could not be hooked");
+
+		const auto update = REL::ID(102725).address() + 0x161;
+		if (*reinterpret_cast<const std::uint8_t*>(update) == 0xE8) {
+			g_update3DOrig = reinterpret_cast<Update3D_t>(REL::GetTrampoline().write_call<5>(update, Update3D_Hook));
+		} else {
+			REX::ERROR("hooks: the 1st-person update is not where it was; the arm stays as it is");
+		}
+
+		// the slots were read off SomaticCameraSF, which hooks the same two functions
+		const auto hook = [&](REL::ID a_vtbl, int a_slot, ViewUpdate_t a_new, ViewUpdate_t& a_orig, const char* a_name) {
+			auto** at = reinterpret_cast<void**>(a_vtbl.address()) + a_slot;
+			a_orig = reinterpret_cast<ViewUpdate_t>(*at);
+			if (!PatchSlot(at, reinterpret_cast<void*>(a_new), old)) REX::ERROR("hooks: {} could not be hooked", a_name);
+		};
+		hook(RE::VTABLE::FirstPersonState[0], 12, &State_Hook, g_stateOrig, "the 1st-person view");
+		hook(RE::VTABLE::PlayerCamera[0], 3, &Camera_Hook, g_cameraOrig, "the camera");
 		REX::INFO("hooks: installed");
 	}
 
@@ -889,7 +1130,6 @@ namespace
 				return;
 			}
 			InstallHooks();
-			LoadPose();
 
 			StarPhoneAppDesc d{};
 			d.size = sizeof(d);
@@ -910,7 +1150,7 @@ namespace
 
 SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
 {
-	SFSE::Init(a_sfse, { .trampoline = true, .trampolineSize = 64 });
+	SFSE::Init(a_sfse, { .trampoline = true, .trampolineSize = 128 });
 	if (const auto* msg = SFSE::GetMessagingInterface(); !msg || !msg->RegisterListener(OnMessage)) {
 		REX::ERROR("could not register for SFSE messages");
 	}

@@ -1,4 +1,5 @@
 // The seated pose's math on made-up bones: offsets go on once, come out again, and survive the file.
+#include "eyes.h"
 #include "pose.h"
 
 #include <cstdio>
@@ -24,8 +25,49 @@ static Node Make(int a_axis, float a_rad, Vec a_t)
 	return n;
 }
 
+// A made-up game that ties camera and skeleton together in one of three ways; the eyes rise 0.45 m with the phone out.
+static void SimulateSeat(Eyes::Way a_way, float a_fps, float a_raise)
+{
+	Eyes::Level level;
+	const float dt = 1.0F / a_fps;
+	float       rise = 0, camera = 1.1F, root = 0, weight = 0, highest = 0;
+	const auto  run = [&](float a_seconds, bool a_phone) {
+		for (float t = 0; t < a_seconds; t += dt) {
+			rise = std::clamp(rise + (a_phone ? dt : -dt) / 0.6F * 0.45F, 0.0F, 0.45F);
+			weight = std::clamp(weight + (a_phone || rise > 0.0F ? dt / 0.1F : -dt / 0.35F), 0.0F, 1.0F);
+			// what the last frame's drops did to this one
+			const float down = level.CameraDrop(), rootDown = level.RootDrop();
+			const float raw = 1.1F + rise - (a_way == Eyes::Way::kRoot ? rootDown : 0.0F);
+			root = -rootDown - (a_way == Eyes::Way::kCamera ? down : 0.0F);
+			camera = raw - down;
+			highest = std::max(highest, camera);
+			Eyes::Input in;
+			in.phone = a_phone, in.seated = true, in.haveRoot = true;
+			in.weight = weight, in.raise = a_raise, in.camera = raw, in.root = root, in.dt = dt;
+			level.Update(in);
+		}
+	};
+	run(1.0F, false);
+	CHECK(level.HaveSeat() && std::fabs(level.Seat() - 1.1F) < 1e-3F);
+	run(1.5F, true);
+	if (a_way != Eyes::Way::kRoot) CHECK(std::fabs(camera - 1.1F - a_raise) < 0.01F);
+	run(5.0F, true);
+	CHECK(level.Decided() && level.GetWay() == a_way);
+	CHECK(std::fabs(camera - 1.1F - a_raise) < 0.005F);          // the eyes are where they were in the seat
+	CHECK(std::fabs(root + 0.45F - a_raise) < 0.005F);           // and the arms went down with them
+	CHECK(highest < 1.1F + std::max(0.0F, a_raise) + 0.08F);
+	run(4.0F, false);
+	CHECK(std::fabs(camera - 1.1F) < 0.005F && std::fabs(root) < 0.005F && std::fabs(level.Seat() - 1.1F) < 0.01F);
+}
+
 int main()
 {
+	for (const auto way : { Eyes::Way::kCamera, Eyes::Way::kBoth, Eyes::Way::kRoot }) {
+		for (const float fps : { 30.0F, 60.0F }) {
+			SimulateSeat(way, fps, 0.0F);
+			SimulateSeat(way, fps, -0.1F);
+		}
+	}
 	Offset off;
 	off.rot = Mul(AxisAngle(0, 0.3F), AxisAngle(2, -0.2F));
 	off.trans = { 0.01F, -0.05F, 0.02F };
@@ -75,8 +117,7 @@ int main()
 	{  // adjustments as seen by the player: camera 1.6 m up, turned 50 degrees to the side, phone in front of it and high
 		const Node camera = Make(2, 0.9F, { 10, 20, 1.6F });
 		const Mat  c = RotOf(camera);
-		const Vec  object = Add(Add(TransOf(camera), Scale(c[1], 0.4F)), Vec{ 0, 0, 0.35F });
-		const View v = ViewOf(camera, object);
+		const View v = ViewOf(camera);
 		CHECK(Dot(v.fwd, c[1]) > 0.999F && v.up[2] > 0.999F && Dot(v.right, c[0]) > 0.999F);
 
 		const Node parent = Make(0, 1.2F, { 10, 20, 1.3F }), upper = Make(1, -0.4F, { 0.1F, 0, 0 }), fore = Make(2, 0.8F, { 0.3F, 0, 0 }),
