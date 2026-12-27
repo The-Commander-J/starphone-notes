@@ -404,18 +404,15 @@ namespace
 		std::string       name;                      // for the log
 		Clock::time_point checked{}, updated{};
 		std::uint32_t     updates = 0;
-		Pose::Hold        seen;                      // the animation's pose as seen from the eyes
 		Node              wristWas{}, wristIs{};     // relative to the eyes in the picture
 		Node              phoneIs{};
 	};
 
 	std::mutex           g_armLock;  // everything below; the hooks run on job threads
 	std::vector<Arm>     g_arms;
-	Pose::Hold           g_hold;     // how the arm holds the phone while standing
 	int                  g_armSteps[6]{};
 	RE::NiAVObject*      g_players[4]{};  // the player's skeletons: the 1st-person update's, 1st-person 3D, 3D, the phone's
 	constexpr const char* kPlayersNames[] = { "1st-person update", "1st-person 3D", "3D", "found through the phone" };
-	bool                 g_aimSeated = false;
 	std::atomic<float>   g_weight{ 0 };
 	std::atomic_bool     g_armLive{ false };
 	std::atomic_uint32_t g_poseUpdates{ 0 };
@@ -537,15 +534,14 @@ namespace
 		return true;
 	}
 
-	// The bones for the seat, blended with the animation's. Seen from the drawn eyes, the arm is where it is while standing;
-	// without a hold to go by it comes down with the eyes.
+	// The bones for the seat, blended with the animation's. The arm comes down with the eyes, and the
+	// player's settings go on top.
 	Bones Aim(const Bones& a_rest, const Node& a_parent, const Node& a_own, const Node& a_drawn, float a_weight)  // g_armLock held
 	{
 		Node clavicle{};
 		Pose::ComposeWorld(a_parent, a_rest[0], clavicle);
 		Bones from = a_rest;
 		from[0] = Pose::LocalOf(a_own, clavicle);
-		if (g_hold.have && g_aimSeated) from = g_hold.bone;
 		const float turn = kTurnStep * std::numbers::pi_v<float> / 180.0F;
 		const auto* s = g_armSteps;
 		Bones       out = Pose::Adjusted(from, { s[1] * kMoveStep, s[2] * kMoveStep, s[0] * kMoveStep }, { s[3] * turn, s[4] * turn, s[5] * turn });
@@ -582,9 +578,6 @@ namespace
 		};
 		Node clavicle{};
 		Pose::ComposeWorld(above, a_arm.rest[0], clavicle);
-		a_arm.seen.bone = a_arm.rest;
-		a_arm.seen.bone[0] = Pose::LocalOf(own, clavicle);
-		a_arm.seen.have = true;
 		a_arm.wristWas = a_arm.wristIs = Pose::LocalOf(drawn, wrist(a_arm.rest));
 
 		const Vec   off = Pose::Sub(Pose::TransOf(clavicle), Pose::TransOf(own));
@@ -789,7 +782,6 @@ namespace
 		const RE::NiPointer<RE::NiAVObject> roots[] = { Root(), FirstPerson3D(), Body3D() };
 		const auto                          now = Clock::now();
 		std::lock_guard lk(g_armLock);
-		g_aimSeated = g_now.Seated();
 		for (std::size_t i = 0; i < std::size(roots); ++i) {
 			auto& plain = g_plain[i];
 			auto* root = roots[i].get();
@@ -854,26 +846,6 @@ namespace
 		}
 	}
 
-	// From the task, while the phone is held standing up: the arm whose phone is in front of the eyes is the one seen.
-	bool TakeHold()
-	{
-		std::lock_guard lk(g_armLock);
-		const Arm*      best = nullptr;
-		float           most = 0.5F;  // 60 degrees off the middle at most
-		const auto      now = Clock::now();
-		for (const auto& a : g_arms) {
-			if (!a.usable || !a.holder || !a.seen.have || a.ours || now - a.updated > 500ms) continue;
-			const Vec at = Pose::TransOf(a.phoneIs);
-			if (Pose::Dot(at, at) > 1.5F) continue;
-			const float front = Pose::Norm(at)[1];
-			if (front > most) most = front, best = &a;
-		}
-		if (!best) return false;
-		g_hold = best->seen;
-		REX::INFO("hold: taken over from standing, skeleton {}", best->name);
-		return true;
-	}
-
 	void LogArms()
 	{
 		std::lock_guard lk(g_armLock);
@@ -893,12 +865,12 @@ namespace
 	{
 		const char* name;
 		const char* sub;
-		int         limit;  // steps either way
+		int         down, up;  // steps either way
 	};
 	constexpr int   kLineCount = 7;
 	constexpr int   kEyes = 6;  // the eyes' height; the lines before it are the arm's
-	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 40 }, { "Seite", "links / rechts", 40 }, { "Abstand", "näher / weiter weg", 40 },
-		 { "Neigung", "nach vorn / nach hinten", 45 }, { "Drehung", "seitlich", 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45 }, { "Blickhöhe", "runter / hoch", 30 } };
+	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 120, 40 }, { "Seite", "links / rechts", 40, 40 }, { "Abstand", "näher / weiter weg", 40, 40 },
+		 { "Neigung", "nach vorn / nach hinten", 45, 45 }, { "Drehung", "seitlich", 45, 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45, 45 }, { "Blickhöhe", "runter / hoch", 30, 30 } };
 	constexpr float kEyesStep = 0.02F;
 	int             g_steps[kLineCount]{};
 	Clock::time_point g_saveAt{};  // a change is written a second after the last one
@@ -919,7 +891,7 @@ namespace
 	std::string PageJson()
 	{
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
-		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : !g_hold.have ? "Haltung im Stehen noch unbekannt" : g_active ? "wie im Stehen" : "Haltung im Stehen gemerkt") + R"("]},)";
+		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : g_active ? "angepasst" : "unverändert") + R"("]},)";
 		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
 		p += R"({"choice":["Automatisch","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
 		     std::to_string(int(g_mode)) + "},";
@@ -931,11 +903,11 @@ namespace
 			else value = std::to_string(std::abs(v) * kTurnStep) + "°";
 			if (v) value = (v < 0 ? "-" : "+") + value;
 			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
-			     R"(:{n}","min":)" + std::to_string(-kLines[i].limit) + R"(,"max":)" + std::to_string(kLines[i].limit) + R"(,"start":)" +
+			     R"(:{n}","min":)" + std::to_string(-kLines[i].down) + R"(,"max":)" + std::to_string(kLines[i].up) + R"(,"start":)" +
 			     std::to_string(v) + "},";
 		}
 		p += R"({"link":"Zurücksetzen","to":"reset","sub":"Haltung ohne Anpassung"},)";
-		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und das StarPhone wie im Stehen. Hole es dafür einmal im Stehen heraus."}]})";
+		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und senkt das StarPhone mit."}]})";
 		return p;
 	}
 
@@ -954,10 +926,7 @@ namespace
 	void SavePose()
 	{
 		std::ostringstream out;
-		{
-			std::lock_guard lk(g_armLock);
-			Pose::Save(out, g_hold);
-		}
+		Pose::Save(out, Pose::Hold{});  // no longer used; kept so that settings of 0.5.0 stay readable
 		out << "mode " << int(g_mode) << "\nsteps";
 		for (int v : g_steps) out << ' ' << v;
 		out << '\n';
@@ -980,13 +949,12 @@ namespace
 			bool               good = Pose::Load(in, hold) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
 			for (int i = 0; good && i < kLineCount; ++i) {
 				good = bool(in >> steps[i]);
-				steps[i] = std::clamp(steps[i], -kLines[i].limit, kLines[i].limit);
+				steps[i] = std::clamp(steps[i], -kLines[i].down, kLines[i].up);
 			}
 			if (good) {
-				REX::INFO("pose: loaded, mode {}, eyes {}, hold {}", mode, steps[kEyes], hold.have);
+				REX::INFO("pose: loaded, mode {}, eyes {}, height {}", mode, steps[kEyes], steps[0]);
 			} else {
 				REX::WARN("pose: what was saved could not be read, not used");
-				hold = {};
 				mode = 0;
 				std::ranges::fill(steps, 0);
 			}
@@ -994,13 +962,11 @@ namespace
 		g_mode = Mode(mode);
 		std::ranges::copy(steps, g_steps);
 		TakeSteps();
-		std::lock_guard lk(g_armLock);
-		g_hold = hold;
 	}
 
 	void SetLine(int a_line, int a_steps)
 	{
-		a_steps = std::clamp(a_steps, -kLines[a_line].limit, kLines[a_line].limit);
+		a_steps = std::clamp(a_steps, -kLines[a_line].down, kLines[a_line].up);
 		if (a_steps == g_steps[a_line]) return;
 		g_steps[a_line] = a_steps;
 		TakeSteps();
@@ -1021,7 +987,15 @@ namespace
 			ShowPage();
 		} else if (a_event->type == STARPHONE_EVENT_KEY) {
 			if (line < 0 || (a_event->key != STARPHONE_KEY_LEFT && a_event->key != STARPHONE_KEY_RIGHT)) return 0;
-			SetLine(line, g_steps[line] + (a_event->key == STARPHONE_KEY_RIGHT ? 1 : -1));
+			// held down, a move gets faster after ten steps
+			static int               run = 0, lastLine = -1;
+			static Clock::time_point lastKey{};
+			const int  by = a_event->key == STARPHONE_KEY_RIGHT ? 1 : -1;
+			const auto now = Clock::now();
+			run = line == lastLine && run * by >= 0 && now - lastKey < 300ms ? run + by : 0;
+			lastLine = line;
+			lastKey = now;
+			SetLine(line, g_steps[line] + (line < 3 && std::abs(run) >= 10 ? 3 * by : by));
 			ShowPage();
 			return 1;
 		} else if (a_event->type == STARPHONE_EVENT_LINK) {
@@ -1148,16 +1122,6 @@ namespace
 		if (g_saveAt != Clock::time_point{} && now >= g_saveAt) {
 			g_saveAt = {};
 			if (g_loaded) SavePose();  // not into another character that was loaded meanwhile
-		}
-		// a while after it was taken out standing, before our pose could be on the arm
-		static float held = 0;
-		held = out && contact && !g_now.Seated() && g_weight <= 0.0F && g_now.camera == int(RE::CameraState::kFirstPerson) ? held + dt : 0.0F;
-		static bool taken = false;
-		if (held <= 0.0F) taken = false;
-		if (held > 1.5F && held < 6.0F && !taken && TakeHold()) {
-			taken = true;
-			g_saveAt = now + 1s;
-			ShowPage();
 		}
 		weight = std::clamp(weight + (want ? dt : -dt) / 0.35F, 0.0F, 1.0F);
 		EyesTick(dt);
