@@ -186,6 +186,15 @@ int main()
 			CHECK(std::fabs(Dot(a, v.right) - Dot(b, v.right)) < 1e-4F && std::fabs(turned - 0.4F) < 1e-3F);
 		}
 	}
+	{  // hidden: every bone of the arm ends up in one place; put back: as before
+		const Node from = Make(1, 0.5F, { 0.1F, 0, 0.2F }), to = Make(0, 1, { -0.1F, 0, -0.9F }), hand = Make(2, 1, { 0.6F, 0.1F, 0.3F });
+		Node       n{};
+		ComposeWorld(Shrunk(from, to, 1.0F), LocalOf(from, hand), n);
+		const Vec d = Sub(TransOf(n), TransOf(to));
+		CHECK(Dot(d, d) < 1e-6F && n.scale < 0.002F);
+		ComposeWorld(Shrunk(from, to, 0.0F), LocalOf(from, hand), n);
+		CHECK(Difference(n, hand) < 1e-5F && std::fabs(n.scale - 1) < 1e-5F);
+	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");
 		Hold              h;

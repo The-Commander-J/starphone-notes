@@ -12,6 +12,7 @@ Lizenz: GPL-3.0. Das Verfahren für die Armknochen stammt aus `tuner.cpp` von
   und hält sie, solange das StarPhone draußen ist.
 - **Arm:** Der Arm mit dem StarPhone kommt mit dem Blick herunter. Höhe, Seite, Abstand und Winkel lassen sich zusätzlich
   einstellen, die Höhe bis 120 cm nach unten.
+- **Rechter Arm:** Wird dabei ausgeblendet; in der App abschaltbar.
 
 ## Einstellen
 

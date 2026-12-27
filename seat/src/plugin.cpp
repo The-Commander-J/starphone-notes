@@ -394,6 +394,10 @@ namespace
 		RE::NiAVObject*   bone[Pose::kBones]{};      // clavicle to wrist
 		int               index[Pose::kBones]{ -1, -1, -1, -1 };  // in the pose arrays
 		std::uint32_t     entry[Pose::kBones]{};     // in the component's node map
+		int               right = -1;                // the right clavicle in the pose arrays
+		RE::NiAVObject*   rightBone = nullptr;
+		Node              rightLocal{};              // its node's own transform, while ours is in it
+		std::vector<Node> rightRest;                 // the right arm's pose relative to the chest, by index in the arrays
 		RE::NiAVObject*   holder = nullptr;          // the bone the phone hangs on
 		Node              nodeLocal[Pose::kBones]{};  // the nodes' own transforms, while ours are in them
 		Bones             rest{};                    // the animation's pose
@@ -411,6 +415,7 @@ namespace
 	std::mutex           g_armLock;  // everything below; the hooks run on job threads
 	std::vector<Arm>     g_arms;
 	int                  g_armSteps[6]{};
+	std::atomic_bool     g_hideRight{ true };
 	RE::NiAVObject*      g_players[4]{};  // the player's skeletons: the 1st-person update's, 1st-person 3D, 3D, the phone's
 	constexpr const char* kPlayersNames[] = { "1st-person update", "1st-person 3D", "3D", "found through the phone" };
 	std::atomic<float>   g_weight{ 0 };
@@ -465,6 +470,8 @@ namespace
 		const bool hadPhone = a_arm.holder != nullptr, wasUsable = a_arm.usable, wasPlayer = a_arm.player;
 		std::ranges::fill(a_arm.bone, nullptr);
 		a_arm.holder = nullptr;
+		a_arm.right = -1;
+		a_arm.rightBone = nullptr;
 		a_arm.usable = false;
 		if (!entries || n == 0 || n > 4096) return;
 		for (std::uint32_t k = 0; k < n; ++k) {
@@ -475,6 +482,7 @@ namespace
 			for (int b = 0; b < Pose::kBones; ++b) {
 				if (!a_arm.bone[b] && std::strcmp(name, kNames[b]) == 0) a_arm.bone[b] = node, a_arm.index[b] = i, a_arm.entry[b] = k;
 			}
+			if (!a_arm.rightBone && std::strcmp(name, "R_Clavicle") == 0) a_arm.rightBone = node, a_arm.right = i;
 			if (std::strstr(name, "AnimObject") && PhoneOn(node)) a_arm.holder = node;
 		}
 		if (!std::ranges::all_of(a_arm.bone, [](auto* b) { return b != nullptr; })) return;
@@ -483,6 +491,8 @@ namespace
 			const auto parent = ReadAt<std::uint16_t>(a_arrays.parents + std::uintptr_t(a_arm.index[b]) * 2);
 			if (a_arm.bone[b]->parent != a_arm.bone[b - 1] || parent != a_arm.index[b - 1]) a_arm.usable = false;
 		}
+		const auto chest = [&](int i) { return ReadAt<std::uint16_t>(a_arrays.parents + std::uintptr_t(i) * 2); };
+		if (a_arm.right >= 0 && (chest(a_arm.right) != chest(a_arm.index[0]) || a_arm.rightBone->parent != a_arm.bone[0]->parent)) a_arm.right = -1;
 
 		a_arm.top = nullptr;
 		int depth = 0;
@@ -498,8 +508,8 @@ namespace
 			if (a_arm.top && a_arm.top == g_players[i]) a_arm.player = true, a_arm.name += std::string(" (") + kPlayersNames[i] + ")";
 		}
 		if (hadPhone != (a_arm.holder != nullptr) || wasUsable != a_arm.usable || wasPlayer != a_arm.player || a_arm.updates == 0) {
-			REX::INFO("arm: skeleton {} of the player's: {}, phone on {}, bones {} {} {} {}{}", a_arm.name, a_arm.player, a_arm.holder ? NameOf(a_arm.holder) : "none",
-				a_arm.index[0], a_arm.index[1], a_arm.index[2], a_arm.index[3], a_arm.usable ? "" : ", not in one line");
+			REX::INFO("arm: skeleton {} of the player's: {}, phone on {}, bones {} {} {} {}, right arm {}{}", a_arm.name, a_arm.player, a_arm.holder ? NameOf(a_arm.holder) : "none",
+				a_arm.index[0], a_arm.index[1], a_arm.index[2], a_arm.index[3], a_arm.right, a_arm.usable ? "" : ", not in one line");
 		}
 	}
 
@@ -549,6 +559,48 @@ namespace
 		out[0] = Pose::LocalOf(a_parent, clavicle);
 		for (int b = 0; b < Pose::kBones; ++b) out[b] = Pose::Blend(a_rest[b], out[b], a_weight);
 		return out;
+	}
+
+	// The game holds the right arm where it belongs while standing; the lowered eyes see it hang in the air. It shrinks to a
+	// point at the left clavicle, which is out of sight. a_away: 0 puts it back.
+	void ShrinkRight(Arm& a_arm, const Arrays& a_arrays, const std::uint16_t* a_parent, const Node& a_chest, const Node& a_left, float a_away, bool a_still)
+	{
+		if (a_arm.right < 0) return;
+		const int  top = a_arm.right;
+		const Node chest = a_arrays.model[a_parent[top]];
+		const auto below = [&](int i) {
+			for (int d = 0; i < a_arrays.count && d < 64; i = a_parent[i], ++d) {
+				if (i == top) return true;
+			}
+			return false;
+		};
+		const auto n = ReadAt<std::uint32_t>(a_arm.component + 0x18);
+		const auto entries = ReadPtr(a_arm.component + 0x20);
+		if (!entries || n > 4096) return;
+		// kept from before the first change: a pose shrunk to a point cannot be read back
+		const bool taken = a_arm.rightRest.size() == std::size_t(a_arrays.count);
+		if (!a_still || !taken) {
+			a_arm.rightRest.resize(a_arrays.count);
+			for (int i = 0; i < a_arrays.count; ++i) {
+				if (below(i)) a_arm.rightRest[i] = Pose::LocalOf(chest, a_arrays.model[i]);
+			}
+		}
+		const Node was = a_arm.rightRest[top];
+		const Node now = Pose::Shrunk(was, a_left, a_away);
+		std::vector<Node> pose(a_arrays.count);
+		for (int i = 0; i < a_arrays.count; ++i) {
+			if (!below(i)) continue;
+			Pose::ComposeWorld(now, Pose::LocalOf(was, a_arm.rightRest[i]), pose[i]);
+			Pose::ComposeWorld(chest, pose[i], a_arrays.model[i]);
+		}
+		for (std::uint32_t k = 0; k < n; ++k) {
+			const int i = ReadAt<std::uint16_t>(entries + std::uintptr_t(k) * 0x10);
+			auto*     node = reinterpret_cast<RE::NiAVObject*>(ReadPtr(entries + std::uintptr_t(k) * 0x10 + 8));
+			if (node && i < a_arrays.count && below(i)) Pose::ComposeWorld(a_chest, pose[i], AsNode(node->world));
+		}
+		auto& local = AsNode(a_arm.rightBone->local);
+		if (!a_arm.ours) a_arm.rightLocal = local;
+		local = a_away > 0.0F ? now : a_arm.rightLocal;
 	}
 
 	// right after the component computed
@@ -611,11 +663,13 @@ namespace
 				if (!a_arm.ours) a_arm.nodeLocal[b] = local;
 				local = weight > 0.0F ? bones[b] : a_arm.nodeLocal[b];
 			}
+			ShrinkRight(a_arm, a_arrays, parent, above, bones[0], g_hideRight ? weight : 0.0F, still);
 			a_arm.written = model[top];
 			a_arm.ours = weight > 0.0F;
 			a_arm.wristIs = Pose::LocalOf(drawn, AsNode(a_arm.bone[3]->world));
 		} else if (a_arm.ours) {
 			for (int b = 0; b < Pose::kBones; ++b) AsNode(a_arm.bone[b]->local) = a_arm.nodeLocal[b];
+			if (a_arm.right >= 0) AsNode(a_arm.rightBone->local) = a_arm.rightLocal;
 			a_arm.ours = false;
 		}
 		if (auto* phone = PhoneOn(a_arm.holder)) {
@@ -893,6 +947,7 @@ namespace
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
 		p += std::string(R"({"kv":["Arm",")") + (!g_contact ? "nicht erfasst" : g_active ? "angepasst" : "unverändert") + R"("]},)";
 		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
+		p += std::string(R"({"choice":["Ausgeblendet","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)") + (g_hideRight ? "0" : "1") + "},";
 		p += R"({"choice":["Automatisch","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
 		     std::to_string(int(g_mode)) + "},";
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
@@ -929,7 +984,7 @@ namespace
 		Pose::Save(out, Pose::Hold{});  // no longer used; kept so that settings of 0.5.0 stay readable
 		out << "mode " << int(g_mode) << "\nsteps";
 		for (int v : g_steps) out << ' ' << v;
-		out << '\n';
+		out << "\nright " << int(g_hideRight.load()) << '\n';
 		std::string steps;
 		for (int v : g_steps) steps += " " + std::to_string(v);
 		if (g_phone->StoreSet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, out.str().c_str()) == 0) REX::INFO("pose: saved, steps{}", steps);
@@ -939,7 +994,7 @@ namespace
 	void LoadPose()
 	{
 		Pose::Hold    hold;
-		int           mode = 0, steps[kLineCount]{};
+		int           mode = 0, hide = 1, steps[kLineCount]{};
 		char          text[8192]{};
 		if (g_phone->StoreGet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, text, sizeof(text)) < 0) {
 			REX::INFO("pose: none saved for this character");
@@ -951,6 +1006,7 @@ namespace
 				good = bool(in >> steps[i]);
 				steps[i] = std::clamp(steps[i], -kLines[i].down, kLines[i].up);
 			}
+			if (!(in >> tag >> hide) || tag != "right") hide = 1;  // not there before 0.5.2
 			if (good) {
 				REX::INFO("pose: loaded, mode {}, eyes {}, height {}", mode, steps[kEyes], steps[0]);
 			} else {
@@ -960,6 +1016,7 @@ namespace
 			}
 		}
 		g_mode = Mode(mode);
+		g_hideRight = hide != 0;
 		std::ranges::copy(steps, g_steps);
 		TakeSteps();
 	}
@@ -1001,6 +1058,9 @@ namespace
 		} else if (a_event->type == STARPHONE_EVENT_LINK) {
 			if (line >= 0 && target.size() > 6) {
 				SetLine(line, std::atoi(target.c_str() + 6));
+			} else if (target.starts_with("right:")) {
+				g_hideRight = std::atoi(target.c_str() + 6) == 0;
+				g_saveAt = Clock::now() + 1s;
 			} else if (target.starts_with("mode:")) {
 				g_mode = Mode(std::clamp(std::atoi(target.c_str() + 5), 0, 2));
 				g_saveAt = Clock::now() + 1s;

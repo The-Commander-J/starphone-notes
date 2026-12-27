@@ -166,6 +166,15 @@ namespace Pose
 		bool                     have = false;
 	};
 
+	// a_from on its way to a point at a_to; never quite 0, so that it can still be divided by
+	inline Node Shrunk(const Node& a_from, const Node& a_to, float a_weight)
+	{
+		Node out = a_from;
+		for (int i = 0; i < 3; ++i) out.trans[i] += (a_to.trans[i] - a_from.trans[i]) * a_weight;
+		out.scale = a_from.scale * std::fmax(0.001F, 1.0F - a_weight);
+		return out;
+	}
+
 	// a turn about any world axis (unit length), for the game's order of factors: world' = world * TurnWorld(...)
 	inline Mat TurnWorld(const Vec& n, float a_rad)
 	{
