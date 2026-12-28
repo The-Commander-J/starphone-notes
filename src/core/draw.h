@@ -28,6 +28,25 @@ namespace Notes
 		Badge       badge;
 		std::string title, sub;
 		bool        pinned = false, future = false;
+		int         entry = -1;  // its place in the list
+	};
+
+	// what the mouse can point at (Image::targets)
+	enum Target
+	{
+		kTargetTab = 100,      // + filter tab
+		kTargetBar = 200,      // + button of the list
+		kTargetSearch = 210,   // the search field
+		kTargetAction = 300,   // + action of an entry
+		kTargetField = 400,    // + field of the editor (EditScene::field)
+		kTargetCat = 500,      // + category
+		kTargetCatLess = 520,  // the arrows of the category
+		kTargetCatMore = 521,
+		kTargetSetting = 600,  // + row
+		kTargetLess = 700,     // + row: its arrows
+		kTargetMore = 800,
+		kTargetKey = 5000,     // + row * 100 + column of the keyboard on the screen
+		kTargetEntry = 10000,  // + entry of the list
 	};
 
 	struct ListScene

@@ -1,5 +1,8 @@
 StarPhone Notes: Logbuch / Notizbuch für StarPhone Pro Max.
 
+Neu in 0.2.0:
+- Maussteuerung wie im StarPhone: Der Zeiger wählt Einträge und Knöpfe, ein Klick öffnet sie; Filter, Kategorien, Felder, die Pfeile ‹ ›, die Bildschirmtastatur und die Hinweise am unteren Rand lassen sich anklicken
+
 Neu in 0.1.4:
 - Auto-Log ohne Stufenaufstiege (die zeigt das Handy schon selbst an); im Eintrag steht keine Stufe mehr, nur noch Credits
 

@@ -41,6 +41,10 @@ namespace Notes
 		const Image& Pixels() const { return m_img; }
 		Image&&      Take() { return std::move(m_img); }
 
+		// what the mouse can point at here (over what was named before)
+		PhoneMouse::Targets& Targets() { return m_img.targets; }
+		void                 Target(int a_id, int x, int y, int w, int h) { m_img.targets.Add(a_id, x, y, w, h); }
+
 		// later drawing only touches rows a_y0 .. a_y1 - 1
 		void Clip(int a_y0, int a_y1);
 		void NoClip();

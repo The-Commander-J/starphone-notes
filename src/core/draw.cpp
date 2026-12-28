@@ -77,6 +77,7 @@ namespace Notes
 				x -= kw + int(pf * 0.4f);
 				c.Frame(x, by, kw, boxH, 2, kInk);
 				c.Text(x + int(pf * 0.4f), by + int(pf * 0.28f), it->first, pf * 0.85f, kInk);
+				PhoneMouse::AddPrompt(c.Targets(), it->first, x, by, kw, kw + int(pf * 0.4f) + c.TextWidth(it->second, pf), boxH);
 				x -= int(pf * 1.1f);
 			}
 			if (!a_left.empty()) c.Text(g.pad, by + int(pf * 0.3f), c.Fit(a_left, pf * 0.8f, std::max(0, x - g.pad - int(pf))), pf * 0.8f, kDim);
@@ -236,6 +237,7 @@ namespace Notes
 			const int fw = listW - g.pad, fh = int(44 * s);
 			c.Fill(g.pad, y - int(6 * s), fw, fh, kField);
 			c.Frame(g.pad, y - int(6 * s), fw, fh, v.searchTyping ? 3 : 1, v.searchTyping ? kInk : kLine);
+			c.Target(kTargetSearch, g.pad, y - int(6 * s), fw, fh);
 			FieldText(c, g.pad + int(12 * s), y + int(4 * s), fw - int(24 * s), int(30 * s), v.search, v.searchCursor, v.searchTyping, 20.0f * s);
 		} else {
 			// tabs with an icon are narrow, the others share the rest
@@ -248,6 +250,7 @@ namespace Notes
 				const uint32_t icon = i < int(v.tabIcons.size()) ? v.tabIcons[std::size_t(i)] : 0;
 				const int      tw = icon ? iconW : textW;
 				const Rgb      col = i == v.tab ? kInk : kDim;
+				c.Target(kTargetTab + i, x, y - int(9 * s), tw, int(52 * s));
 				if (i == v.bar) Sel(c, g, x + 2, y - int(9 * s), tw - 4, int(52 * s));
 				if (!icon || !(c.Icon(icon, x + tw / 2, y + int(13 * s), 21.0f * s, col) || ShapeIcon(c, icon, x + tw / 2, y + int(13 * s), 24.0f * s, col)))
 					c.TextCentered(x + tw / 2, y, c.Fit(v.tabs[std::size_t(i)], 21.0f * s, tw - 8), 21.0f * s, col);
@@ -268,6 +271,7 @@ namespace Notes
 			for (int i = 0; i < n; ++i) {
 				const uint32_t icon = i < int(v.buttonIcons.size()) ? v.buttonIcons[std::size_t(i)] : 0;
 				const int      w = icon ? bh : tw;
+				c.Target(kTargetBar + i, x, by, w, bh);
 				if (v.bar == 4 + i) Sel(c, g, x, by, w, bh);
 				else {
 					c.Fill(x, by, w, bh, kButton);
@@ -297,6 +301,7 @@ namespace Notes
 				c.Text(g.pad, ry + int(4 * s), r.title, 16.0f * s, kDim);
 			} else {
 				if (i == v.sel) Sel(c, g, g.pad - int(10 * s), ry - int(7 * s), listW - g.pad + int(10 * s), m.rowH - int(6 * s));
+				c.Target(kTargetEntry + r.entry, g.pad - int(10 * s), ry - int(7 * s), listW - g.pad + int(10 * s), m.rowH);
 				const float a = r.future ? 0.45f : 1.0f;
 				DrawBadge(c, g.pad, ry + int(1 * s), bs, r.badge, a);
 				const Rgb tc = r.future ? kDim : kInk;
@@ -410,6 +415,7 @@ namespace Notes
 			y += int(6 * s);
 			for (int i = 0; i < int(v.actions.size()); ++i) {
 				if (i == v.action) Sel(c, g, g.pad - int(10 * s), y - int(8 * s), mw - g.pad + int(10 * s), int(46 * s));
+				c.Target(kTargetAction + i, g.pad - int(10 * s), y - int(8 * s), mw - g.pad + int(10 * s), int(52 * s));
 				const bool del = i + 1 == int(v.actions.size());
 				c.Text(g.pad + int(4 * s), y, v.actions[std::size_t(i)], 21.0f * s, v.action < 0 ? kDim : del ? kWarn : kInk);
 				y += int(52 * s);
@@ -444,6 +450,7 @@ namespace Notes
 			int yy = ay + int(14 * s);
 			for (int i = 0; i < int(v.actions.size()); ++i) {
 				if (i == v.action) Sel(c, g, g.pad - int(10 * s), yy - int(8 * s), W - 2 * g.pad + int(20 * s), int(46 * s));
+				c.Target(kTargetAction + i, g.pad - int(10 * s), yy - int(8 * s), W - 2 * g.pad + int(20 * s), int(52 * s));
 				c.Text(g.pad + int(4 * s), yy, v.actions[std::size_t(i)], 21.0f * s, i + 1 == int(v.actions.size()) ? kWarn : kInk);
 				yy += int(52 * s);
 			}
@@ -498,11 +505,15 @@ namespace Notes
 					if (on) c.Fill(x, cy, w, ch, kSelBg);
 					c.Frame(x, cy, w, ch, on ? 2 : 1, on ? kInk : kLine);
 					c.Text(x + int(9 * s), cy + int(7 * s), v.cats[std::size_t(i)], cf, on ? kInk : kDim);
+					c.Target(kTargetCat + i, x, cy, w + cgap, ch);
 					x += w + cgap;
 				}
 			} else {
 				const std::string one = "\xE2\x80\xB9  " + v.cats[std::size_t(v.cat)] + "  \xE2\x80\xBA";
-				c.Text(W - g.pad - c.TextWidth(one, 18.0f * s), cy + int(6 * s), one, 18.0f * s, kInk);
+				const int         ow = c.TextWidth(one, 18.0f * s);
+				c.Text(W - g.pad - ow, cy + int(6 * s), one, 18.0f * s, kInk);
+				c.Target(kTargetCatLess, W - g.pad - ow, cy, ow / 2, ch);
+				c.Target(kTargetCatMore, W - g.pad - ow / 2, cy, ow / 2 + g.pad / 2, ch);
 			}
 		}
 
@@ -513,6 +524,7 @@ namespace Notes
 			const bool tsel = v.field == 0;
 			c.Fill(g.pad, y + int(24 * s), tw, fh, kField);
 			c.Frame(g.pad, y + int(24 * s), tw, fh, tsel ? std::max(3, int(4 * s)) : 1, tsel ? kInk : kLine);
+			c.Target(kTargetField, g.pad, y, tw, int(24 * s) + fh);
 			FieldText(c, g.pad + int(12 * s), y + int(34 * s), em.titleW, int(30 * s), v.title, v.typing && tsel ? v.cursor : v.title.size(),
 				v.typing && tsel, em.titlePx);
 			int cx0 = g.pad + tw + int(30 * s), cy = y;
@@ -528,6 +540,7 @@ namespace Notes
 				if (on) c.Fill(x, cy + int(24 * s), w, fh, kSelBg);
 				c.Frame(x, cy + int(24 * s), w, fh, on ? (v.field == 0 ? std::max(3, int(4 * s)) : 2) : 1, on ? kInk : kLine);
 				c.Text(x + int(11 * s), cy + int(36 * s), v.cats[std::size_t(i)], 18.0f * s, on ? kInk : kDim);
+				c.Target(kTargetCat + i, x, cy + int(24 * s), w + int(8 * s), fh);
 				x += w + int(8 * s);
 			}
 			y = (g.wide ? y : cy) + int(100 * s);
@@ -542,6 +555,7 @@ namespace Notes
 		if (!v.osk) c.Text(g.pad, y - int(24 * s), v.textLabel, 16.0f * s, kDim);
 		c.Fill(bx, y, bw, bh, kField);
 		c.Frame(bx, y, bw, bh, xsel ? std::max(3, int(4 * s)) : 1, xsel ? kInk : kLine);
+		if (!v.osk) c.Target(kTargetField + 2, bx, y, bw, bh);
 		const bool typingText = v.typing && (v.field == 2 || v.osk);
 		const std::string& shown = v.osk && v.field == 0 ? v.title : v.text;
 		FieldText(c, bx + int(16 * s), y + int(12 * s), em.textW, bh - int(24 * s) - (v.osk ? 0 : int(20 * s)), shown,
@@ -564,6 +578,7 @@ namespace Notes
 					const int  w = key.span * kw + (key.span - 1) * gap;
 					const bool sel = r == v.keyboard.Row() && k == v.keyboard.Col();
 					const bool special = key.kind != Key::kChar;
+					c.Target(kTargetKey + r * 100 + k, x, ky, w + gap, kh + gap);
 					const bool lit = key.kind == Key::kShift && v.keyboard.CurrentLayer() == Keyboard::kUpper;
 					c.Fill(x, ky, w, kh, sel ? kSelBg : lit ? Rgb{ 60, 72, 90 } : special ? kButton : kPanel);
 					if (sel) c.Frame(x, ky, w, kh, std::max(3, int(4 * s)), kInk);
@@ -584,8 +599,10 @@ namespace Notes
 				c.Text(g.pad + int(26 * s), my, c.Fit(v.status, 18.0f * s, W - 2 * g.pad - int(26 * s)), 18.0f * s, kInk);
 			} else {
 				const int bw2 = int(200 * s), bh2 = int(44 * s);
-				for (int i = 0; i < int(v.buttons.size()); ++i)
+				for (int i = 0; i < int(v.buttons.size()); ++i) {
 					button(g.pad + i * (bw2 + int(14 * s)), my - int(4 * s), bw2, bh2, v.buttons[std::size_t(i)], v.field == 3 + i);
+					c.Target(kTargetField + 3 + i, g.pad + i * (bw2 + int(14 * s)), my - int(4 * s), bw2, bh2);
+				}
 				if (!v.status.empty())
 					c.Text(g.pad + 2 * (bw2 + int(14 * s)) + int(10 * s), my + int(6 * s), c.Fit(v.status, 17.0f * s, W - g.pad - (g.pad + 2 * (bw2 + int(14 * s)) + int(10 * s))), 17.0f * s, kDim);
 			}
@@ -608,10 +625,14 @@ namespace Notes
 		for (int i = top; i < int(v.rows.size()) && i < top + fit; ++i) {
 			const auto& [label, value] = v.rows[std::size_t(i)];
 			if (i == v.sel) Sel(c, g, g.pad - int(10 * s), y - int(9 * s), W - 2 * g.pad + int(20 * s), rh - int(6 * s));
+			c.Target(kTargetSetting + i, g.pad - int(10 * s), y - int(9 * s), W - 2 * g.pad + int(20 * s), rh);
 			c.Text(g.pad + int(4 * s), y, c.Fit(label, 22.0f * s, W / 2), 22.0f * s, kInk);
 			if (!value.empty()) {
 				const std::string vv = "\xE2\x80\xB9  " + value + "  \xE2\x80\xBA";  // ‹ value ›
-				c.Text(W - g.pad - int(4 * s) - c.TextWidth(vv, 21.0f * s), y, vv, 21.0f * s, i == v.sel ? kInk : kDim);
+				const int vw = c.TextWidth(vv, 21.0f * s), vx = W - g.pad - int(4 * s) - vw;
+				c.Text(vx, y, vv, 21.0f * s, i == v.sel ? kInk : kDim);
+				c.Target(kTargetLess + i, vx - int(14 * s), y - int(9 * s), vw / 2 + int(14 * s), rh);
+				c.Target(kTargetMore + i, vx + vw / 2, y - int(9 * s), W - g.pad + int(10 * s) - vx - vw / 2, rh);
 			}
 			y += rh;
 		}

@@ -28,6 +28,7 @@ namespace Notes
 
 		// moves the selection; false for a key it does not use
 		void Move(int a_dRow, int a_dCol);
+		void Select(int a_row, int a_col);
 		const Key& Selected() const;
 
 		// after a character was typed: a one-time shift goes back to lower case

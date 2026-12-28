@@ -84,6 +84,13 @@ namespace Notes
 		}
 	}
 
+	void Keyboard::Select(int a_row, int a_col)
+	{
+		const auto& rows = Rows();
+		m_row = std::clamp(a_row, 0, int(rows.size()) - 1);
+		m_col = std::clamp(a_col, 0, int(rows[std::size_t(m_row)].size()) - 1);
+	}
+
 	const Key& Keyboard::Selected() const
 	{
 		const auto& rows = Rows();

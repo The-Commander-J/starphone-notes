@@ -99,6 +99,8 @@ namespace
 			if (auto then = j()) then();
 		}
 		void Log(const std::string& t) override { std::printf("  log: %s\n", t.c_str()); }
+		void PressBack() override { ++backs; }
+		int  backs = 0;
 		void CanvasSize(int& a_w, int& a_h) override { a_w = w, a_h = h; }
 		bool Capture(bool on) override
 		{
@@ -544,6 +546,82 @@ namespace
 		CHECK(h.screen.w == 756);
 		Save(h, "notes_list_upright.png");
 	}
+
+	// the phone's cursor over a target, and a click there; false: it is not on the page
+	bool Point(App& a, int a_target, bool a_click)
+	{
+		Event e;
+		if (!a.Targets().Middle(a_target, e.x, e.y)) return false;
+		e.type = kPointer;
+		a.OnEvent(e);
+		if (!a_click) return true;
+		if (!a.Targets().Middle(a_target, e.x, e.y)) return false;
+		e.type = kKeyEvent;
+		e.key = kEnter;
+		e.mouse = e.click = true;
+		a.OnEvent(e);
+		return true;
+	}
+
+	void TestMouse()
+	{
+		using PM = PhoneMouse::Targets;
+		FakeHost h;
+		App      app(h);
+		app.Start();
+		app.OnEvent({ kOpen, "", 0, 0, "" });
+		app.OnEvent({ kMouse, "", 0, 1, "" });
+		const auto write = [&](const char* a_title) {
+			CHECK(Point(app, kTargetBar, true) && app.CurrentView() == App::View::kEdit && app.Typing());
+			h.Type(a_title);
+			app.OnEvent({ kTimer, "tick", 0, 0, "" });
+		};
+		write("Eins");
+		CHECK(Point(app, kTargetField + 2, false) && app.Typing());
+		CHECK(Point(app, kTargetCat + 3, true) && app.EditCategory() == 3 && app.Typing());
+		CHECK(Point(app, kTargetField + 2, true) && app.Typing());
+		h.Type("Ein Text");
+		app.OnEvent({ kTimer, "tick", 0, 0, "" });
+		CHECK(app.EditTitle() == "Eins" && app.EditText() == "Ein Text");
+		Save(h, "mouse_1_edit.png");
+		CHECK(Point(app, PM::kEscape, true) && !app.Typing());
+		CHECK(Point(app, kTargetField + 3, true) && app.CurrentView() == App::View::kRead);
+		CHECK(Point(app, kTargetAction + 1, true) && app.Entries()[0].pinned);
+		CHECK(Point(app, PM::kBack, true) && h.backs == 1);
+		Key(app, kBack);
+		write("Zwei");
+		CHECK(Point(app, PM::kEnter, true) && app.Typing());  // on to the text
+		CHECK(Point(app, PM::kEscape, true) && Point(app, kTargetField + 3, true));
+		Key(app, kBack);
+		CHECK(app.CurrentView() == App::View::kList && app.VisibleCount() == 2);
+		CHECK(Point(app, kTargetEntry + 1, false) && app.ListSelection() == 1 && Point(app, kTargetEntry, false) && app.ListSelection() == 0);
+		Save(h, "mouse_2_list.png");
+		CHECK(Point(app, kTargetTab + 3, false) && app.VisibleCount() == 2 && app.ListSelection() == 0);
+		CHECK(Point(app, kTargetTab + 3, true) && app.VisibleCount() == 1);
+		CHECK(Point(app, PM::kLeft, true) && app.VisibleCount() == 0 && Point(app, kTargetTab, true) && app.VisibleCount() == 2);
+		CHECK(Point(app, kTargetBar + 1, true) && app.Typing());
+		h.Type("Eins");
+		app.OnEvent({ kTimer, "tick", 0, 0, "" });
+		CHECK(app.VisibleCount() == 1 && Point(app, kTargetEntry, true) && !app.Typing() && app.CurrentView() == App::View::kRead);
+		// the right button ends the writing
+		CHECK(Point(app, kTargetAction, true) && app.Typing());
+		Event back{ kKeyEvent, "", kBack, 0, "" };
+		back.mouse = true;
+		app.OnEvent(back);
+		CHECK(!app.Typing() && app.CurrentView() == App::View::kEdit);
+		// the keyboard on the screen
+		h.pad = 1;
+		CHECK(Point(app, kTargetField, true) && app.OnScreenKeyboard());
+		h.pad = 0;
+		CHECK(Point(app, kTargetKey + 101, true) && app.EditTitle() == "Einsw" && Point(app, kTargetCat + 1, true) && app.EditCategory() == 1);
+		Save(h, "mouse_3_keys.png");
+		app.OnEvent(back);
+		CHECK(Point(app, kTargetField + 4, true) && app.CurrentView() == App::View::kRead);
+		app.OnEvent({ kOpen, "settings", 0, 0, "" });
+		CHECK(Point(app, kTargetMore + 1, true) && app.CurrentSettings().osk == 1 && Point(app, kTargetLess + 1, true) && app.CurrentSettings().osk == 0);
+		CHECK(Point(app, kTargetSetting + 2, true) && !app.CurrentSettings().autoLog);
+		Save(h, "mouse_4_settings.png");
+	}
 }
 
 int main(int argc, char** argv)
@@ -559,6 +637,7 @@ int main(int argc, char** argv)
 	TestText();
 	TestKeyboard();
 	TestApp();
+	TestMouse();
 	std::printf("%d of %d checks failed\n", g_failed, g_checks);
 	return g_failed ? 1 : 0;
 }

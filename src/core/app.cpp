@@ -340,17 +340,27 @@ namespace Notes
 			if (m_view == View::kEdit) SaveDraft();
 			m_searching = false;
 			return 0;
-		case kKeyEvent: {
-			int used = 0;
-			switch (m_view) {
-			case View::kList: used = ListKey(ev.key); break;
-			case View::kRead: used = ReadKey(ev.key); break;
-			case View::kEdit: used = EditKey(ev.key); break;
-			case View::kSettings: used = SettingsKey(ev.key); break;
-			case View::kNoCharacter: used = 0; break;
+		case kKeyEvent:
+			if (ev.click) return Click(ev.x, ev.y);
+			if (ev.mouse && ev.key == kBack && m_typing) {
+				StopTyping();
+				Show();
+				return 1;
 			}
-			return used;
+			return PressKey(ev.key);
+		case kPointer: {
+			const int at = Targets().At(ev.x, ev.y);
+			if (at == m_hover) return 0;
+			m_hover = at;
+			if (PointAt(at, false)) Show();
+			return 0;
 		}
+		case kMouse:
+			if (m_mouse != (ev.value == 1)) {
+				m_mouse = ev.value == 1;
+				if (m_pageSet) Show();
+			}
+			return 0;
 		case kTimer:
 			if (ev.target == "tick") OnTick();
 			return 0;
@@ -380,6 +390,127 @@ namespace Notes
 	{
 		if (m_typing) StopTyping();
 		m_loaded = false;  // another save: maybe another character
+	}
+
+	int App::PressKey(int a_key)
+	{
+		switch (m_view) {
+		case View::kList: return ListKey(a_key);
+		case View::kRead: return ReadKey(a_key);
+		case View::kEdit: return EditKey(a_key);
+		case View::kSettings: return SettingsKey(a_key);
+		case View::kNoCharacter: return 0;
+		}
+		return 0;
+	}
+
+	// ---- mouse ----
+
+	PhoneMouse::Targets App::Targets()
+	{
+		std::lock_guard lk(m_drawLock);
+		return m_targets;
+	}
+
+	int App::Click(float a_x, float a_y)
+	{
+		using PM = PhoneMouse::Targets;
+		const int at = Targets().At(a_x, a_y);
+		if (at == PM::kNone || at == PM::kIdle) return 0;
+		if (at >= PM::kEnter && m_typing && !m_osk) {
+			// the prompts of the PC keyboard
+			Typed t;
+			t.kind = at == PM::kEnter ? Typed::kEnter : at == PM::kBack ? Typed::kBackspace : at == PM::kLeft ? Typed::kLeft : at == PM::kRight ? Typed::kRight : Typed::kEscape;
+			OnTyped(t);
+			Show();
+			return 1;
+		}
+		if (at == PM::kBack) {
+			m_host.PressBack();
+			return 0;
+		}
+		if (at == PM::kLeft || at == PM::kRight) return PressKey(at == PM::kLeft ? kLeft : kRight);
+		if (at == PM::kEscape) return 0;
+		if (at == PM::kEnter || PointAt(at, true)) return PressKey(kEnter);
+		Show();
+		return 1;
+	}
+
+	// As in the phone's own apps: the cursor passing over a row or a button selects it, passing over a tab, a category or a
+	// value does nothing. A click takes it at once. Writing goes on until something else is clicked.
+	bool App::PointAt(int a_id, bool a_click)
+	{
+		const auto in = [&](int a_first, int a_n) { return a_id >= a_first && a_id < a_first + a_n; };
+		if (m_typing && !a_click && !(m_osk && in(kTargetKey, 1000))) return false;
+		switch (m_view) {
+		case View::kList: {
+			if (a_id == kTargetSearch) {
+				if (a_click && !m_typing) StartTyping(kFieldSearch);
+				return false;
+			}
+			const bool entry = a_id >= kTargetEntry && a_id < kTargetEntry + int(m_vis.size());
+			if (!entry && !in(kTargetTab, int(Tabs().size())) && !in(kTargetBar, kBarCount - kBarNew)) return false;
+			if (m_typing) StopTyping();
+			if (entry) {
+				m_sel = a_id - kTargetEntry;
+				return true;
+			}
+			if (in(kTargetBar, kBarCount - kBarNew)) {
+				m_sel = -1;
+				m_bar = kBarNew + a_id - kTargetBar;
+				return true;
+			}
+			if (!a_click) return false;
+			m_tab = Tabs()[std::size_t(a_id - kTargetTab)];
+			m_sel = 0;
+			m_top = 0;
+			Rebuild();
+			if (m_vis.empty()) {
+				m_sel = -1;
+				m_bar = TabPos(m_tab);
+			}
+			return false;
+		}
+		case View::kRead:
+			if (!in(kTargetAction, 3)) return false;
+			m_action = a_id - kTargetAction;
+			return true;
+		case View::kEdit:
+			if (in(kTargetKey, 1000)) {
+				if (!m_typing || !m_osk) return false;
+				m_kbd.Select((a_id - kTargetKey) / 100, (a_id - kTargetKey) % 100);
+				return true;
+			}
+			if (in(kTargetCat, kCategoryCount) || a_id == kTargetCatLess || a_id == kTargetCatMore) {
+				if (!a_click) return false;
+				ChangeCategory(a_id == kTargetCatLess ? -1 : a_id == kTargetCatMore ? 1 : a_id - kTargetCat - m_edit.cat);
+				return false;
+			}
+			if (!in(kTargetField, 5)) return false;
+			if (m_typing) {
+				const int field = a_id - kTargetField;
+				if (field == m_typingField) return false;
+				if (field == kFieldTitle || field == kFieldText) {
+					StartTyping(field);
+					return false;
+				}
+				StopTyping();
+			}
+			m_field = a_id - kTargetField;
+			return true;
+		case View::kSettings: {
+			const auto rows = SettingRows();
+			const int  n = int(rows.size());
+			const bool less = in(kTargetLess, n), more = in(kTargetMore, n);
+			if (!less && !more && !in(kTargetSetting, n)) return false;
+			m_settingsSel = (a_id - kTargetSetting) % 100;
+			if (!a_click || !less) return true;
+			ChangeSetting(rows[std::size_t(m_settingsSel)], -1);
+			return false;
+		}
+		case View::kNoCharacter: return false;
+		}
+		return false;
 	}
 
 	// ---- list ----
@@ -1112,6 +1243,10 @@ namespace Notes
 		h = std::clamp(h, 64, 2048);
 		const bool             de = German();
 		const std::string      back = T("Rücktaste", "Backspace");
+		// the prompts name the mouse buttons while it is in use (not while the PC keyboard writes: Enter stays Enter there)
+		const auto prompts = [&](Prompts& a_p) {
+			for (auto& [key, label] : a_p) key = PhoneMouse::PromptName(key, m_mouse && !(m_typing && !m_osk), de);
+		};
 		std::function<Image()> draw;
 
 		switch (m_view) {
@@ -1122,6 +1257,7 @@ namespace Notes
 			s.text = T("Das Logbuch gehört seinem Besitzer. Sobald jemand angemeldet ist, stehen hier die Einträge.",
 				"The logbook belongs to its owner. As soon as someone is signed in, the entries are here.");
 			s.prompts = { { back, T("Zurück", "Back") } };
+			prompts(s.prompts);
 			draw = [s, w, h]() { return DrawMessage(s, w, h); };
 			break;
 		}
@@ -1167,6 +1303,7 @@ namespace Notes
 				if (e.date.Valid()) r.sub += "  \xC2\xB7  " + FormatTime(e.date);
 				r.pinned = e.pinned;
 				r.future = Future(e);
+				r.entry = k;
 				if (k == m_sel) selRow = int(s.rows.size());
 				s.rows.push_back(r);
 			}
@@ -1217,6 +1354,7 @@ namespace Notes
 				s.prompts = { { "\xE2\x86\x90\xE2\x86\x92", T("Filter", "Filter") }, { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") },
 					{ "Enter", T("Öffnen", "Open") }, { back, !m_search.text.empty() ? T("Suche aus", "Clear search") : T("Zurück", "Back") } };
 			}
+			prompts(s.prompts);
 			draw = [s, w, h]() { return DrawList(s, w, h); };
 			break;
 		}
@@ -1256,6 +1394,7 @@ namespace Notes
 				s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Aktion", "Action") }, { "Enter", "OK" },
 					{ "\xE2\x86\x90\xE2\x86\x92", longText ? T("Blättern", "Turn page") : T("Voriger / nächster", "Previous / next") }, { back, T("Liste", "List") } };
 			}
+			prompts(s.prompts);
 			draw = [s, w, h]() { return DrawRead(s, w, h); };
 			break;
 		}
@@ -1308,6 +1447,7 @@ namespace Notes
 					s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Feld", "Field") }, { "Enter", m_field <= kFieldText ? T("Schreiben", "Write") : "OK" },
 						{ back, T("Zurück", "Back") } };
 			}
+			prompts(s.prompts);
 			draw = [s, w, h]() { return DrawEdit(s, w, h); };
 			break;
 		}
@@ -1334,6 +1474,7 @@ namespace Notes
 			s.sel = std::clamp(m_settingsSel, 0, int(s.rows.size()) - 1);
 			s.note = std::string("StarPhone Notes ") + kVersion + T("  \xC2\xB7  Jedes Logbuch gehört seinem Besitzer", "  \xC2\xB7  Each logbook belongs to its owner");
 			s.prompts = { { "\xE2\x86\x91\xE2\x86\x93", T("Wählen", "Select") }, { "\xE2\x86\x90\xE2\x86\x92", T("Ändern", "Change") }, { back, T("Zurück", "Back") } };
+			prompts(s.prompts);
 			draw = [s, w, h]() { return DrawSettings(s, w, h); };
 			break;
 		}
@@ -1360,6 +1501,8 @@ namespace Notes
 				}
 				const Image img = f();
 				m_host.SetImage("screen", &img);
+				std::lock_guard lk(m_drawLock);
+				m_targets = img.targets;
 			}
 		});
 	}

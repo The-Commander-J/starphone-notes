@@ -21,11 +21,13 @@
 namespace Notes
 {
 	inline constexpr const char* kAppId = "commanderj.notes";
-	inline constexpr const char* kVersion = "0.1.4";
+	inline constexpr const char* kVersion = "0.2.0";
 	inline constexpr int         kMaxEntries = 950;  // the phone keeps at most 1000 values per app and character
 
 	// the phone's event numbers and keys (StarPhoneAPI.h)
-	enum EventType { kOpen = 1, kClose = 2, kLink = 3, kKeyEvent = 4, kLanguage = 5, kPhone = 6, kText = 7, kDialog = 8, kTimer = 9, kTopic = 12 };
+	enum EventType { kOpen = 1, kClose = 2, kLink = 3, kKeyEvent = 4, kLanguage = 5, kPhone = 6, kText = 7, kDialog = 8, kTimer = 9, kTopic = 12,
+		kPointer = 100,  // ours: the mouse cursor is at x, y of the canvas
+		kMouse = 101 };  // ours: value 1 the mouse was used last, 0 the keys: the prompts name what is in use
 	enum KeyCode { kUp = 1, kDown = 2, kLeft = 3, kRight = 4, kEnter = 5, kBack = 6 };
 	enum Scope { kGlobal = 0, kCharacter = 1 };
 	// controller buttons (XInput masks)
@@ -38,6 +40,9 @@ namespace Notes
 		int         key = 0;
 		int         value = 0;
 		std::string text;
+		bool        mouse = false;  // kKey: from the mouse
+		bool        click = false;  // kKey, Enter: the left mouse button at x, y
+		float       x = 0, y = 0;
 	};
 
 	// a key from the PC keyboard while the app has it (write mode)
@@ -71,6 +76,7 @@ namespace Notes
 		virtual int64_t Now() = 0;  // real time, seconds since 1970
 		virtual void    Post(Job a_job) = 0;
 		virtual void    Log(const std::string& a_text) = 0;
+		virtual void    PressBack() {}  // as if the right mouse button was pressed: the phone sends Back (or leaves the app)
 		virtual void    CanvasSize(int& a_w, int& a_h) = 0;
 
 		// write mode: on = the PC keyboard goes to the app (TakeTyped) and the game's controls are off. Returns true if
@@ -119,6 +125,7 @@ namespace Notes
 		int                       VisibleCount() const { return int(m_vis.size()); }
 		int                       ListSelection() const { return m_sel; }  // -1: the top bar
 		int                       ListBar() const { return m_bar; }  // 0..3 tabs, 4..7 buttons
+		PhoneMouse::Targets       Targets();  // of the picture shown last
 
 	private:
 		bool German() const;
@@ -146,6 +153,10 @@ namespace Notes
 		int  ReadKey(int a_key);
 		int  EditKey(int a_key);
 		int  SettingsKey(int a_key);
+		int  PressKey(int a_key);
+		// the mouse on a target: selects it. a_click: true when Enter is still to follow
+		bool PointAt(int a_id, bool a_click);
+		int  Click(float a_x, float a_y);
 		void ScrollList();
 		void OpenEntry(int64_t a_id);
 		void StartEdit(const Entry& a_e, bool a_new, int a_field);
@@ -206,5 +217,9 @@ namespace Notes
 		std::function<Image()>      m_nextDraw;
 		bool                        m_drawQueued = false;
 		bool                        m_pageSet = false;
+
+		PhoneMouse::Targets m_targets;  // of the picture shown last (m_drawLock)
+		int                 m_hover = PhoneMouse::Targets::kNone;
+		bool                m_mouse = false;  // the prompts name the mouse buttons
 	};
 }
