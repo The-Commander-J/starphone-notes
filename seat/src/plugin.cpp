@@ -354,7 +354,7 @@ namespace
 			return;
 		}
 		Node to = g_lookWas;
-		Pose::SetRot(to, Pose::Mul(Pose::RotOf(g_lookWas), Pose::Look(yaw, pitch)));
+		Pose::SetRot(to, Pose::Mul(Pose::ForCamera(Pose::Look(yaw, pitch)), Pose::RotOf(g_lookWas)));
 		std::memcpy(a_local.rot, to.rot, sizeof(a_local.rot));
 		g_lookGave = a_local;
 		g_lookOn = true;
@@ -1388,18 +1388,28 @@ namespace
 	std::atomic<float> g_lag{ 0 };    // how far the eyes in the picture were from where the phone was held, at most
 	Vec                g_placedEye{};
 
+	// What the picture is drawn from. In the pilot's seat the camera's root turns with the stick and the camera below it
+	// turns back (0.6.3 held the phone by the root: it swung away to the side with every turn of the ship). A turned head
+	// is in it already.
+	bool ViewNow(Node& a_view)
+	{
+		auto* root = CameraRoot();
+		auto* camera = DrawnCamera();
+		if (!root || !camera) return false;
+		Node world{};
+		Pose::ComposeWorld(AsNode(root->world), AsNode(camera->local), world);
+		a_view = Pose::ViewNode(world);
+		return true;
+	}
+
 	// Puts the model in front of the eyes. The view moves with every turn of the ship, so this has to happen after the
 	// camera's update of the same frame; from the task it was a frame late and swam about (0.6.2).
 	void PlaceHeld()
 	{
 		if (g_worldGone) return;
 		std::lock_guard lk(g_heldLock);
-		Node            own, drawn;
-		if (!g_held || !g_held->parent || !EyesNow(own, drawn)) return;
-		Node look{};
-		look.scale = 1.0F;
-		Pose::SetRot(look, Pose::Look(g_lookYaw, g_lookPitch));
-		Pose::ComposeWorld(drawn, look, drawn);
+		Node            drawn;
+		if (!g_held || !g_held->parent || !ViewNow(drawn)) return;
 		const float shown = g_shown;
 		// the player's settings, then a rise from below
 		Node        at = g_hold;
@@ -1469,6 +1479,13 @@ namespace
 		next -= a_dt;
 		if (fresh || next <= 0.0F) {
 			next = 3.0F;
+			if (auto* root = CameraRoot(); root && DrawnCamera()) {
+				Node       view{};
+				ViewNow(view);
+				const auto was = Pose::ViewNode(AsNode(DrawnCamera()->world));
+				const auto row = [](const Node& a_n) { return std::format("{:.2f} {:.2f} {:.2f}", a_n.rot[1][0], a_n.rot[1][1], a_n.rot[1][2]); };
+				REX::INFO("cockpit: ahead is {} by the root, {} by the camera, {} in the last picture", row(AsNode(root->world)), row(view), row(was));
+			}
 			REX::INFO("cockpit: phone held, eyes off by {:.4f} at most, look {:.2f} {:.2f}, input {} {} {}", g_lag.exchange(0), g_lookYaw.load(), g_lookPitch.load(),
 				g_mouseMoves.exchange(0), g_stickMoves.exchange(0), g_kept.exchange(0));
 		}
@@ -1544,13 +1561,15 @@ namespace
 	void InstallInput()
 	{
 		auto** at = reinterpret_cast<void**>(REL::ID(475439).address()) + 1;  // the receiver's PerformInputProcessing
-		if (!InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(at)))) {
+		const auto now = ReadPtr(reinterpret_cast<std::uintptr_t>(at));  // may be another plugin's: 0.6.3 stopped at that
+		if (!InGameImage(reinterpret_cast<std::uintptr_t>(at)) || !now) {
 			REX::WARN("cockpit: the input receiver is not where it was; the ship keeps all its controls");
 			return;
 		}
 		g_inputOrig = reinterpret_cast<Input_t>(*at);
 		void* old = nullptr;
 		if (!PatchSlot(at, reinterpret_cast<void*>(&Input_Hook), old)) REX::ERROR("cockpit: the input receiver could not be hooked");
+		else REX::INFO("cockpit: input hooked{}", InGameImage(now) ? "" : ", on top of another plugin");
 	}
 
 	// what there is to see of the player in the cockpit

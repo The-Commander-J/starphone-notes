@@ -190,6 +190,24 @@ namespace Pose
 		return Mul(TurnWorld({ 1, 0, 0 }, a_up), TurnWorld({ 0, 0, 1 }, -a_right));
 	}
 
+	// The camera that draws has its axes in another order than everything else here: forward, up, right.
+	inline Node ViewNode(const Node& a_camera)
+	{
+		const Mat c = RotOf(a_camera);
+		Node      out = a_camera;
+		SetRot(out, { c[2], c[0], c[1] });
+		return out;
+	}
+	// a turn of the view, for that order: camera' = ForCamera(turn) * camera
+	inline Mat ForCamera(const Mat& a_turn)
+	{
+		constexpr int from[3] = { 1, 2, 0 };
+		Mat           r{};
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) r[i][j] = a_turn[from[i]][from[j]];
+		return r;
+	}
+
 	// the view's directions in world space
 	struct View
 	{

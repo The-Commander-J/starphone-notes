@@ -234,6 +234,15 @@ int main()
 		CHECK(up[1][2] > 0.4F && std::fabs(up[1][0]) < 1e-6F);
 		CHECK(std::fabs(both[0][2]) < 1e-6F && std::fabs(both[1][2] - std::sin(0.4F)) < 1e-5F);
 	}
+	{  // turning the drawing camera turns the view the same way, whatever way it is mounted
+		Node camera = Make(1, 0.8F, { 1, 2, 3 });
+		const Node view = ViewNode(camera);
+		const Mat  turn = Look(0.6F, -0.3F), want = Mul(turn, RotOf(view));
+		SetRot(camera, Mul(ForCamera(turn), RotOf(camera)));
+		const Mat got = RotOf(ViewNode(camera));
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j) CHECK(std::fabs(want[i][j] - got[i][j]) < 1e-5F);
+	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");
 		Hold              h;
