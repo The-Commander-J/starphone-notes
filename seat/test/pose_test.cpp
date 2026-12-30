@@ -228,6 +228,12 @@ int main()
 		ComposeWorld(Shrunk(from, to, 0.0F), LocalOf(from, hand), n);
 		CHECK(Difference(n, hand) < 1e-5F && std::fabs(n.scale - 1) < 1e-5F);
 	}
+	{  // a turned head: right is right, up is up, and to the side it stays level
+		const Mat right = Look(0.5F, 0.0F), up = Look(0.0F, 0.5F), both = Look(0.7F, 0.4F);
+		CHECK(right[1][0] > 0.4F && std::fabs(right[1][2]) < 1e-6F);
+		CHECK(up[1][2] > 0.4F && std::fabs(up[1][0]) < 1e-6F);
+		CHECK(std::fabs(both[0][2]) < 1e-6F && std::fabs(both[1][2] - std::sin(0.4F)) < 1e-5F);
+	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");
 		Hold              h;

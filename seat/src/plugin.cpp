@@ -109,6 +109,7 @@ namespace
 		std::uint32_t state2 = 0;
 		bool          shipHud = false;
 		bool          pilot = false;   // at the controls of a ship
+		bool          menu = false;    // a menu that needs the controls
 		bool          bodyHidden = false;  // the game hides the 1st-person body (player +0x112A bit 4)
 
 		bool operator==(const Situation&) const = default;
@@ -161,14 +162,19 @@ namespace
 		}
 		s.shipHud = MenuOpen("SpaceshipHudMenu");
 		s.pilot = AtTheControls();
+		// the ones StarPhone steps back for, too
+		static const RE::BSFixedString menus[] = { "PauseMenu", "Console", "MessageBoxMenu", "LoadingMenu", "DataMenu", "InventoryMenu", "MainMenu", "PhotoModeMenu",
+			"DialogueMenu", "BarterMenu", "ContainerMenu", "SpaceshipEditorMenu", "SleepWaitMenu", "PickpocketMenu", "LockpickingMenu", "SecurityMenu", "FavoritesMenu",
+			"GalaxyStarMapMenu", "WorkshopMenu", "SkillsMenu", "StatusMenu", "LevelUpMenu", "BookMenu", "TerminalMenu", "MonocleMenu" };
+		if (auto* ui = RE::UI::GetSingleton()) s.menu = std::ranges::any_of(menus, [&](const auto& m) { return ui->IsMenuOpen(m); });
 		return s;
 	}
 
 	void LogSituation(const Situation& a_s)
 	{
-		REX::INFO("situation: phone {} | camera {} | furniture current {:08X} occupied {:08X} | state {:08X} {:08X} | ship HUD {} pilot {} | body hidden {} | flying {} seated {}",
+		REX::INFO("situation: phone {} | camera {} | furniture current {:08X} occupied {:08X} | state {:08X} {:08X} | ship HUD {} pilot {} menu {} | body hidden {} | flying {} seated {}",
 			a_s.phoneOut ? "out" : "away", a_s.camera >= 0 ? kCameraNames[a_s.camera] : "?", a_s.current, a_s.occupied, a_s.state1,
-			a_s.state2, a_s.shipHud, a_s.pilot, a_s.bodyHidden, a_s.Flying(), a_s.Seated());
+			a_s.state2, a_s.shipHud, a_s.pilot, a_s.menu, a_s.bodyHidden, a_s.Flying(), a_s.Seated());
 	}
 
 	// ---- the phone's model: taken when the engine attaches it to the hand ----
@@ -239,6 +245,7 @@ namespace
 	using Update3D_t = void (*)(void*, float, void*, void*, char, char, std::uint8_t);
 	Update3D_t                    g_update3DOrig = nullptr;
 	void                          LowerCamera();
+	void                          PlaceHeld();
 	std::mutex                    g_rootLock;
 	RE::NiPointer<RE::NiAVObject> g_root;
 	std::atomic_uint32_t          g_rootUpdates{ 0 };
@@ -297,6 +304,7 @@ namespace
 		if (root) {
 			++g_rootUpdates;
 			LowerCamera();
+			PlaceHeld();
 		}
 	}
 
@@ -330,6 +338,28 @@ namespace
 		return nullptr;
 	}
 
+	// Looking around in the pilot's seat while the phone is held there: the view turns, the ship does not.
+	std::atomic<float> g_lookYaw{ 0 }, g_lookPitch{ 0 };  // radians, right and up
+	Node               g_lookWas{}, g_lookGave{};         // the camera's own transform, and what was made of it
+	bool               g_lookOn = false;
+
+	void TurnCamera(Node& a_local, bool a_first)  // g_cameraLock held
+	{
+		const float yaw = a_first ? g_lookYaw.load() : 0.0F, pitch = a_first ? g_lookPitch.load() : 0.0F;
+		const bool  ours = g_lookOn && std::memcmp(a_local.rot, g_lookGave.rot, sizeof(a_local.rot)) == 0;
+		if (!ours) g_lookWas = a_local;
+		if (yaw == 0.0F && pitch == 0.0F) {
+			if (ours) std::memcpy(a_local.rot, g_lookWas.rot, sizeof(a_local.rot));
+			g_lookOn = false;
+			return;
+		}
+		Node to = g_lookWas;
+		Pose::SetRot(to, Pose::Mul(Pose::RotOf(g_lookWas), Pose::Look(yaw, pitch)));
+		std::memcpy(a_local.rot, to.rot, sizeof(a_local.rot));
+		g_lookGave = a_local;
+		g_lookOn = true;
+	}
+
 	void LowerCamera()
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
@@ -340,8 +370,11 @@ namespace
 		if (node != g_cameraNode) {
 			g_cameraNode = node;
 			g_cameraShift = {};
+			g_lookOn = false;
 		}
-		const float drop = cam->QCameraEquals(RE::CameraState::kFirstPerson) ? g_cameraDrop.load() : 0.0F;
+		const bool  first = cam->QCameraEquals(RE::CameraState::kFirstPerson);
+		const float drop = first ? g_cameraDrop.load() : 0.0F;
+		TurnCamera(AsNode(node->local), first);
 		g_cameraShift.Set(AsNode(node->local), Down(node, drop).trans, drop != 0.0F);
 	}
 
@@ -370,6 +403,7 @@ namespace
 	{
 		const auto r = g_stateOrig(a_1, a_2, a_3, a_4);
 		LowerCamera();
+		PlaceHeld();
 		return r;
 	}
 
@@ -1319,6 +1353,7 @@ namespace
 		std::lock_guard lk(g_heldLock);
 		new (&g_held) RE::NiPointer<RE::NiAVObject>();
 		g_byUs = false;
+		g_lookYaw = g_lookPitch = 0.0F;
 	}
 
 	// Where the phone is as seen from the eyes while a hand holds it. The player has two skeletons with the same bones, and
@@ -1348,6 +1383,43 @@ namespace
 		return at[1] > 0.05F && at[2] > -0.6F && Pose::Dot(at, at) < 0.6F && Pose::Dot(rel, rel) < 0.16F;
 	}
 
+	std::atomic_uint32_t g_mouseMoves{ 0 }, g_stickMoves{ 0 }, g_kept{ 0 };  // for the log
+	std::atomic<float> g_shown{ 0 };  // 0 .. 1, eased
+	std::atomic<float> g_lag{ 0 };    // how far the eyes in the picture were from where the phone was held, at most
+	Vec                g_placedEye{};
+
+	// Puts the model in front of the eyes. The view moves with every turn of the ship, so this has to happen after the
+	// camera's update of the same frame; from the task it was a frame late and swam about (0.6.2).
+	void PlaceHeld()
+	{
+		if (g_worldGone) return;
+		std::lock_guard lk(g_heldLock);
+		Node            own, drawn;
+		if (!g_held || !g_held->parent || !EyesNow(own, drawn)) return;
+		Node look{};
+		look.scale = 1.0F;
+		Pose::SetRot(look, Pose::Look(g_lookYaw, g_lookPitch));
+		Pose::ComposeWorld(drawn, look, drawn);
+		const float shown = g_shown;
+		// the player's settings, then a rise from below
+		Node        at = g_hold;
+		const auto* s = g_shipSteps;
+		const float turn = kTurnStep * std::numbers::pi_v<float> / 180.0F;
+		Pose::Mat   m = Pose::RotOf(at);
+		m = Pose::Mul(m, Pose::TurnWorld({ 1, 0, 0 }, s[3] * turn));
+		m = Pose::Mul(m, Pose::TurnWorld({ 0, 0, 1 }, s[4] * turn));
+		m = Pose::Mul(m, Pose::TurnWorld({ 0, 1, 0 }, s[5] * turn));
+		Pose::SetRot(at, Pose::Orthonormal(m));
+		at.trans[0] += s[1] * kMoveStep;
+		at.trans[1] += s[2] * kMoveStep;
+		at.trans[2] += s[0] * kMoveStep - 0.5F * (1.0F - shown);
+		Node world{};
+		Pose::ComposeWorld(drawn, at, world);
+		AsNode(g_held->local) = Pose::LocalOf(AsNode(static_cast<RE::NiAVObject*>(g_held->parent)->world), world);
+		UpdateWorlds(g_held.get());
+		g_placedEye = Pose::TransOf(drawn);
+	}
+
 	void HoldTick(float a_dt, bool a_out)
 	{
 		static float shown = 0, still = 0, next = 0;
@@ -1368,7 +1440,7 @@ namespace
 			}
 		}
 
-		std::lock_guard lk(g_heldLock);
+		std::unique_lock lk(g_heldLock);
 		if (!g_held) {
 			shown = 0;
 			return;
@@ -1384,31 +1456,101 @@ namespace
 			}
 			return;
 		}
-		// the player's settings, then a rise from below
-		Node        at = g_hold;
-		const auto* s = g_shipSteps;
-		const float turn = kTurnStep * std::numbers::pi_v<float> / 180.0F;
-		Pose::Mat   m = Pose::RotOf(at);
-		m = Pose::Mul(m, Pose::TurnWorld({ 1, 0, 0 }, s[3] * turn));
-		m = Pose::Mul(m, Pose::TurnWorld({ 0, 0, 1 }, s[4] * turn));
-		m = Pose::Mul(m, Pose::TurnWorld({ 0, 1, 0 }, s[5] * turn));
-		Pose::SetRot(at, Pose::Orthonormal(m));
-		at.trans[0] += s[1] * kMoveStep;
-		at.trans[1] += s[2] * kMoveStep;
-		at.trans[2] += s[0] * kMoveStep - 0.5F * (1.0F - shown * shown * (3.0F - 2.0F * shown));
-		Node world{};
-		Pose::ComposeWorld(drawn, at, world);
+		g_shown = shown * shown * (3.0F - 2.0F * shown);
 		const bool fresh = g_held->parent != body->parent;
-		AsNode(g_held->local) = Pose::LocalOf(AsNode(scene->world), world);
 		if (fresh) AttachTo(scene, g_held.get());
-		UpdateWorlds(g_held.get());
+		Vec picture{};
+		if (!fresh && RenderedEye(picture)) {
+			const Vec off = Pose::Sub(picture, g_placedEye);
+			g_lag = std::max(g_lag.load(), std::sqrt(Pose::Dot(off, off)));
+		}
+		lk.unlock();
+		if (fresh) PlaceHeld();
 		next -= a_dt;
 		if (fresh || next <= 0.0F) {
 			next = 3.0F;
-			const Vec is = Pose::TransOf(Pose::LocalOf(drawn, AsNode(g_held->world)));
-			REX::INFO("cockpit: phone below '{}' at right/up/away {:.3f} {:.3f} {:.3f}, scale {:.2f}, flags {:X}", NameOf(scene), is[0], is[2], is[1],
-				g_held->world.scale, g_held->flags);
+			REX::INFO("cockpit: phone held, eyes off by {:.4f} at most, look {:.2f} {:.2f}, input {} {} {}", g_lag.exchange(0), g_lookYaw.load(), g_lookPitch.load(),
+				g_mouseMoves.exchange(0), g_stickMoves.exchange(0), g_kept.exchange(0));
 		}
+	}
+
+	// ---- the controls while the phone is held in the pilot's seat ----
+	// The user interface is the first to get a frame's input events. What is not for the ship is marked as handled there;
+	// the phone reads keys and buttons by other ways or without looking at that mark. The order and the layout of the
+	// events come from OSF Animation (ozooma10, GPL-3.0) and from StarPhone's padhook.cpp.
+
+	using Input_t = void (*)(void*, const std::uint8_t*);
+	Input_t g_inputOrig = nullptr;
+
+	bool ShipKeepsKey(std::uint32_t a_code)
+	{
+		return a_code == 'W' || a_code == 'A' || a_code == 'S' || a_code == 'D' || a_code == 0x1B || (a_code >= 0x70 && a_code <= 0x7B) || a_code == 0x2C || a_code == 0xC0 || a_code == 0xDC;
+	}
+
+	void TurnLook(float a_right, float a_up)
+	{
+		g_lookYaw = std::clamp(g_lookYaw + a_right, -2.0F, 2.0F);
+		g_lookPitch = std::clamp(g_lookPitch + a_up, -1.1F, 1.1F);
+	}
+
+	void Input_Hook(void* a_receiver, const std::uint8_t* a_head)
+	{
+		if (g_byUs && !g_worldGone && g_now.Cockpit() && !g_now.menu) {
+			static Clock::time_point last{};
+			const auto               now = Clock::now();
+			const float              dt = std::min(0.05F, std::chrono::duration<float>(now - last).count());
+			last = now;
+			auto at = reinterpret_cast<std::uintptr_t>(a_head);
+			for (int i = 0; i < 256 && InGameImage(ReadPtr(at)); ++i, at = ReadPtr(at + 0x18)) {
+				auto*      event = reinterpret_cast<std::uint8_t*>(at);
+				const auto device = event[0x08];  // 0 keyboard, 1 mouse, 2 gamepad
+				const auto type = *reinterpret_cast<std::uint32_t*>(event + 0x10);  // 0 button, 1 mouse move, 4 thumbstick
+				auto&      status = *reinterpret_cast<std::uint32_t*>(event + 0x24);
+				const auto code = type == 0 || type == 4 ? *reinterpret_cast<std::uint32_t*>(event + 0x30) : 0;
+				if (type == 1) {
+					auto* by = reinterpret_cast<std::int32_t*>(event + 0x38);
+					TurnLook(by[0] * 0.0012F, by[1] * -0.0012F);
+					by[0] = by[1] = 0;
+					++g_mouseMoves;
+				} else if (type == 4 && device == 2 && code == 12) {
+					auto*      by = reinterpret_cast<float*>(event + 0x38);
+					const auto curve = [](float a_v) { return std::isfinite(a_v) && std::abs(a_v) > 0.12F ? a_v * std::min(1.0F, std::abs(a_v)) : 0.0F; };
+					TurnLook(curve(by[0]) * dt * 2.2F, curve(by[1]) * dt * 1.6F);
+					by[0] = by[1] = 0.0F;
+					++g_stickMoves;
+				} else if (type == 0 && *reinterpret_cast<float*>(event + 0x48) != 0.0F) {
+					// a release always goes through, so nothing that was held before stays on
+					const bool ship = device == 0 ? ShipKeepsKey(code) : device == 2 && (code == 0x10 || code == 0x20);  // Start, Back
+					if (!ship && status != 2) {
+						status = 2;
+						++g_kept;
+					}
+				}
+			}
+		}
+		g_inputOrig(a_receiver, a_head);
+	}
+
+	// back to straight ahead when the phone is put away
+	void LookTick(float a_dt)
+	{
+		if (g_byUs) return;
+		const float keep = std::exp(-a_dt * 9.0F);
+		const auto  ease = [&](std::atomic<float>& a_v) { a_v = std::abs(a_v) < 0.002F ? 0.0F : a_v * keep; };
+		ease(g_lookYaw);
+		ease(g_lookPitch);
+	}
+
+	void InstallInput()
+	{
+		auto** at = reinterpret_cast<void**>(REL::ID(475439).address()) + 1;  // the receiver's PerformInputProcessing
+		if (!InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(at)))) {
+			REX::WARN("cockpit: the input receiver is not where it was; the ship keeps all its controls");
+			return;
+		}
+		g_inputOrig = reinterpret_cast<Input_t>(*at);
+		void* old = nullptr;
+		if (!PatchSlot(at, reinterpret_cast<void*>(&Input_Hook), old)) REX::ERROR("cockpit: the input receiver could not be hooked");
 	}
 
 	// what there is to see of the player in the cockpit
@@ -1608,6 +1750,7 @@ namespace
 		}
 		const bool held = g_byUs;  // no arm then
 		HoldTick(dt, out);
+		LookTick(dt);
 		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
 		if (const bool ship = held; ship != g_inShip && (ship || weight <= 0.0F)) {
 			g_inShip = ship;
@@ -1748,6 +1891,7 @@ namespace
 			ShowPage();
 		} else if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad && g_phone) {
 			InstallAction();
+			InstallInput();
 			if (auto* src = RE::SaveLoadEvent::GetEventSource()) src->RegisterSink(&g_saveLoadSink);
 			if (const auto* tasks = SFSE::GetTaskInterface()) tasks->AddPermanentTask([]() { Tick(); });
 		}

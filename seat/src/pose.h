@@ -184,6 +184,12 @@ namespace Pose
 			{ t * n[0] * n[2] + s * n[1], t * n[1] * n[2] - s * n[0], t * n[2] * n[2] + c } } };
 	}
 
+	// A turned head, as rows right, forward, up: first up or down, then to the side. For a child: local' = local * Look.
+	inline Mat Look(float a_right, float a_up)
+	{
+		return Mul(TurnWorld({ 1, 0, 0 }, a_up), TurnWorld({ 0, 0, 1 }, -a_right));
+	}
+
 	// the view's directions in world space
 	struct View
 	{
