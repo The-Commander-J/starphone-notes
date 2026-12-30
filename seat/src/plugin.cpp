@@ -1296,12 +1296,18 @@ namespace
 		REX::INFO("action: {} -> {} (cockpit {})", open ? "open" : "close", ok, now.Cockpit());
 		if (ok || !open || !now.Cockpit() || g_worldGone) return ok;
 		ReadHold();
+		Node hold = g_hold;
 		if (!g_haveHold) {
-			REX::WARN("cockpit: how the hand holds the phone is not known yet: it must be taken out once elsewhere");
-			return false;
+			// never seen in a hand so far: about where the hand would be, facing any way
+			REX::WARN("cockpit: how the hand holds the phone is not known yet, holding it by guess");
+			hold = {};
+			for (int i = 0; i < 3; ++i) hold.rot[i][i] = 1.0F;
+			hold.scale = 1.0F;
+			hold.trans[0] = -0.05F, hold.trans[1] = 0.35F, hold.trans[2] = -0.05F;
 		}
 		LogCockpit();
 		std::lock_guard lk(g_heldLock);
+		g_hold = hold;
 		if (!g_held) g_held = MakeModel();
 		g_byUs = bool(g_held);
 		return g_byUs;
@@ -1315,6 +1321,33 @@ namespace
 		g_byUs = false;
 	}
 
+	// Where the phone is as seen from the eyes while a hand holds it. The player has two skeletons with the same bones, and
+	// the phone may hang on the one that is not drawn: its place on its own wrist, carried over to the wrist that is drawn.
+	bool SeenInHand(const Node& a_drawn, Node& a_seen)
+	{
+		const RE::NiPointer<RE::NiAVObject> roots[] = { FirstPerson3D(), Root(), Body3D() };
+		auto*                               hand = FindByName(roots[0].get(), "L_Wrist");
+		auto                                kept = PhoneModel();
+		RE::NiAVObject*                     phone = kept.get();
+		for (const auto& root : roots) {
+			if (!phone) phone = FindByName(root.get(), kRootName);
+		}
+		RE::NiAVObject* wrist = phone;
+		while (wrist && std::strcmp(NameOf(wrist), "L_Wrist") != 0) wrist = wrist->parent;
+		if (!hand || !wrist) {
+			REX::WARN("cockpit: phone {}, its wrist {}, the drawn wrist {}", phone ? "found" : "not found", wrist ? "found" : "not found", hand ? "found" : "not found");
+			return false;
+		}
+		const Node on = Pose::LocalOf(AsNode(wrist->world), AsNode(phone->world));
+		Node       world{};
+		Pose::ComposeWorld(AsNode(hand->world), on, world);
+		a_seen = Pose::LocalOf(a_drawn, world);
+		const Vec at = Pose::TransOf(a_seen), rel = Pose::TransOf(on);
+		REX::INFO("cockpit: phone on the {} wrist at {:.3f} {:.3f} {:.3f}, right/up/away of the eyes {:.3f} {:.3f} {:.3f}", wrist == hand ? "drawn" : "other", rel[0], rel[1],
+			rel[2], at[0], at[2], at[1]);
+		return at[1] > 0.05F && at[2] > -0.6F && Pose::Dot(at, at) < 0.6F && Pose::Dot(rel, rel) < 0.16F;
+	}
+
 	void HoldTick(float a_dt, bool a_out)
 	{
 		static float shown = 0, still = 0, next = 0;
@@ -1322,19 +1355,16 @@ namespace
 		const bool   first = g_now.camera == int(RE::CameraState::kFirstPerson) && EyesNow(own, drawn);
 
 		// while a hand holds it: where is it, once it is up?
+		static int tries = 0;
 		still = a_out && !g_byUs && first ? still + a_dt : 0.0F;
-		if (still > 2.5F && still - a_dt <= 2.5F) {
-			if (const auto model = PhoneModel()) {
-				const Node seen = Pose::LocalOf(drawn, AsNode(model->world));
-				const Vec  at = Pose::TransOf(seen);
-				if (at[1] > 0.05F && Pose::Dot(at, at) < 1.0F) {
-					SetHold(seen, "seen");
-					if (g_phone->StoreSet(g_app, STARPHONE_STORE_GLOBAL, kHoldKey, HoldText().c_str()) != 0) REX::WARN("cockpit: the phone did not keep that");
-				} else {
-					REX::WARN("cockpit: the phone is at {:.2f} {:.2f} {:.2f} from the eyes, not in a hand in front of them", at[0], at[1], at[2]);
-				}
-			} else {
-				REX::WARN("cockpit: the phone in the hand was not found");
+		if (still <= 0.0F) tries = 0;
+		if (still > 1.5F + 0.5F * tries && tries < 8) {
+			++tries;
+			Node seen{};
+			if (SeenInHand(drawn, seen)) {
+				tries = 8;
+				SetHold(seen, "seen");
+				if (g_phone->StoreSet(g_app, STARPHONE_STORE_GLOBAL, kHoldKey, HoldText().c_str()) != 0) REX::WARN("cockpit: the phone did not keep that");
 			}
 		}
 
