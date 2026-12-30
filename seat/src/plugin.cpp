@@ -735,6 +735,7 @@ namespace
 		RE::NiPointer<RE::NiAVObject> wrist;
 		Pose::Track                   track[Pose::kBones];
 		Pose::Track                   right;  // the right clavicle
+		bool                          rightLogged = false;
 		Node                          wristIs{};  // relative to the eyes in the picture, for the log
 		bool                          posed = false;
 	};
@@ -797,9 +798,8 @@ namespace
 		for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
 			if (kids[i] && std::strcmp(NameOf(kids[i]), "R_Clavicle") == 0) right = kids[i];
 		}
-		static const void* logged = nullptr;
-		if (logged != a_chest) {
-			logged = a_chest;
+		if (!a_plain.rightLogged) {  // once for each skeleton and opening: 0.5.3 wrote it in every frame when there were two
+			a_plain.rightLogged = true;
 			REX::INFO("arm: right arm {} below '{}'", right ? "found" : "not found", NameOf(a_chest));
 		}
 		if (!right || (a_away <= 0.0F && !a_plain.right.have)) return;
@@ -841,6 +841,7 @@ namespace
 				plain.wrist = RE::NiPointer<RE::NiAVObject>(wrist);
 				for (auto& t : plain.track) t = {};
 				plain.right = {};
+				plain.rightLogged = false;
 			}
 			if (!plain.wrist) continue;
 
@@ -924,8 +925,8 @@ namespace
 	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 120, 40 }, { "Seite", "links / rechts", 40, 40 }, { "Abstand", "näher / weiter weg", 40, 40 },
 		 { "Neigung", "nach vorn / nach hinten", 45, 45 }, { "Drehung", "seitlich", 45, 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45, 45 }, { "Blickhöhe", "runter / hoch", 30, 30 } };
 	constexpr float kEyesStep = 0.02F;
-	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -5, -1, 0, 0 };  // found by trying in a seat
-	int             g_steps[kLineCount] = { -47, 0, 14, -5, -1, 0, 0 };
+	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
+	int             g_steps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
 	Clock::time_point g_saveAt{};  // a change is written a second after the last one
 	bool              g_contact = false;  // the arm was found
 	bool              g_active = false;   // the pose is on it now: only then the lines can be changed
@@ -942,26 +943,33 @@ namespace
 		return cm > 0 ? "um " + std::to_string(cm) + " cm gesenkt" : cm < 0 ? "um " + std::to_string(-cm) + " cm angehoben" : "unverändert";
 	}
 
+	// a line's value as the player reads it
+	std::string ValueText(int a_line, int a_steps)
+	{
+		const std::string sign = a_steps < 0 ? "-" : a_steps > 0 ? "+" : "";
+		const int         n = std::abs(a_steps);
+		return sign + (a_line == kEyes ? std::to_string(n * 2) + " cm" : a_line < 3 ? std::to_string(n) + " cm" : std::to_string(n * kTurnStep) + "°");
+	}
+
 	std::string PageJson()
 	{
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
 		p += std::string(R"({"kv":["Arm",")") + (!g_loaded ? "Einstellungen werden gelesen" : !g_contact ? "nicht erfasst" : g_active ? "angepasst" : "unverändert") + R"("]},)";
 		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
-		p += std::string(R"({"choice":["Ausgeblendet","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)") + (g_hideRight ? "0" : "1") + "},";
-		p += R"({"choice":["Automatisch","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
+		p += std::string(R"({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)") + (g_hideRight ? "0" : "1") + "},";
+		p += R"({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
 		     std::to_string(int(g_mode)) + "},";
+		int changed = (g_mode != Mode::kAuto) + !g_hideRight;
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
-			const int   v = g_steps[i];
-			std::string value;
-			if (i == kEyes) value = std::to_string(std::abs(v) * 2) + " cm";
-			else if (i < 3) value = std::to_string(std::abs(v)) + " cm";
-			else value = std::to_string(std::abs(v) * kTurnStep) + "°";
-			if (v) value = (v < 0 ? "-" : "+") + value;
+			const int  v = g_steps[i];
+			const auto value = v == kDefaults[i] ? ValueText(i, v) + " (Standard)" : ValueText(i, v) + " (Standard " + ValueText(i, kDefaults[i]) + ")";
+			changed += v != kDefaults[i];
 			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
 			     R"(:{n}","min":)" + std::to_string(-kLines[i].down) + R"(,"max":)" + std::to_string(kLines[i].up) + R"(,"start":)" +
 			     std::to_string(v) + "},";
 		}
-		p += R"({"link":"Zurücksetzen","to":"reset","sub":"Empfohlene Haltung"},)";
+		p += R"({"link":"Auf Standard zurücksetzen","to":"reset","sub":")" +
+		     (!changed ? std::string("Alles steht auf Standard") : changed == 1 ? std::string("Eine Einstellung weicht ab") : std::to_string(changed) + " Einstellungen weichen ab") + R"("},)";
 		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und senkt das StarPhone mit."}]})";
 		return p;
 	}
@@ -1009,7 +1017,7 @@ namespace
 			}
 			if (!(in >> tag >> hide) || tag != "right") hide = 1;  // not there before 0.5.2
 			if (good) {
-				REX::INFO("pose: loaded, mode {}, eyes {}, height {}", mode, steps[kEyes], steps[0]);
+				REX::INFO("pose: loaded, mode {}, steps {} {} {} {} {} {} {}", mode, steps[0], steps[1], steps[2], steps[3], steps[4], steps[5], steps[6]);
 			} else {
 				REX::WARN("pose: what was saved could not be read, not used");
 				mode = 0;
@@ -1072,6 +1080,8 @@ namespace
 				REX::INFO("app: mode {}", int(g_mode));
 			} else if (target == "reset") {
 				std::ranges::copy(kDefaults, g_steps);
+				g_mode = Mode::kAuto;
+				g_hideRight = true;
 				TakeSteps();
 				g_saveAt = Clock::now() + 1s;
 			}
