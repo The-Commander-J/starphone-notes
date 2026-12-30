@@ -228,20 +228,10 @@ int main()
 		ComposeWorld(Shrunk(from, to, 0.0F), LocalOf(from, hand), n);
 		CHECK(Difference(n, hand) < 1e-5F && std::fabs(n.scale - 1) < 1e-5F);
 	}
-	{  // a turned head: right is right, up is up, and to the side it stays level
-		const Mat right = Look(0.5F, 0.0F), up = Look(0.0F, 0.5F), both = Look(0.7F, 0.4F);
-		CHECK(right[1][0] > 0.4F && std::fabs(right[1][2]) < 1e-6F);
-		CHECK(up[1][2] > 0.4F && std::fabs(up[1][0]) < 1e-6F);
-		CHECK(std::fabs(both[0][2]) < 1e-6F && std::fabs(both[1][2] - std::sin(0.4F)) < 1e-5F);
-	}
-	{  // turning the drawing camera turns the view the same way, whatever way it is mounted
-		Node camera = Make(1, 0.8F, { 1, 2, 3 });
-		const Node view = ViewNode(camera);
-		const Mat  turn = Look(0.6F, -0.3F), want = Mul(turn, RotOf(view));
-		SetRot(camera, Mul(ForCamera(turn), RotOf(camera)));
-		const Mat got = RotOf(ViewNode(camera));
-		for (int i = 0; i < 3; ++i)
-			for (int j = 0; j < 3; ++j) CHECK(std::fabs(want[i][j] - got[i][j]) < 1e-5F);
+	{  // the drawing camera's axes are forward, up, right
+		const Node camera = Make(1, 0.8F, { 1, 2, 3 }), view = ViewNode(camera);
+		for (int i = 0; i < 3; ++i) CHECK(view.rot[0][i] == camera.rot[2][i] && view.rot[1][i] == camera.rot[0][i] && view.rot[2][i] == camera.rot[1][i]);
+		CHECK(TransOf(view) == TransOf(camera));
 	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");

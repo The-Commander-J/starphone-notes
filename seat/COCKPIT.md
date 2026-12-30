@@ -11,16 +11,16 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.4
+## Stand 0.6.5
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
 die Augen: in die Szene, in der auch die Figur steckt, an der Stelle, an der die Hand es zuletzt gehalten hat (wird beim normalen
 Herausholen gemerkt). Die Sperren aus 2 und 8, die Steuerung aus 4 und der Wechsel aus der Außenansicht (5) fehlen noch.
 
-Das StarPhone wird nach dem Kamerazug desselben Bildes gesetzt, sonst schwimmt es beim Wenden. Solange es draußen ist, drehen Maus und
-rechter Stick den Blick statt des Schiffs (Wunsch vom 30.12.2026, ersetzt für den rechten Stick Regel 4). Alle Knöpfe am Controller außer
-Start und Zurück, die Maustasten und alle Tasten außer W A S D, Esc und F1 bis F12 erreichen das Schiff dann nicht.
+Das StarPhone wird nach dem Kamerazug desselben Bildes gesetzt, sonst schwimmt es beim Wenden. Solange es draußen ist, hält das Mod die Taste
+für Starfields eigenen freien Blick (Q), Maus und rechter Stick drehen damit den Blick statt des Schiffs (Wunsch vom 30.12.2026, ersetzt für den rechten Stick Regel 4). Alle Knöpfe am Controller außer
+Start, die Maustasten und alle Tasten außer W A S D, Esc und F1 bis F12 erreichen das Schiff dann nicht.
 
 Im Pilotensitz dreht sich der Kameraknoten mit dem Steuerknüppel, die Kamera darunter dreht zurück. Maßgeblich für das Bild ist deshalb
 die Kamera selbst (Knoten mal eigene Lage), nicht der Knoten.

@@ -184,12 +184,6 @@ namespace Pose
 			{ t * n[0] * n[2] + s * n[1], t * n[1] * n[2] - s * n[0], t * n[2] * n[2] + c } } };
 	}
 
-	// A turned head, as rows right, forward, up: first up or down, then to the side. For a child: local' = local * Look.
-	inline Mat Look(float a_right, float a_up)
-	{
-		return Mul(TurnWorld({ 1, 0, 0 }, a_up), TurnWorld({ 0, 0, 1 }, -a_right));
-	}
-
 	// The camera that draws has its axes in another order than everything else here: forward, up, right.
 	inline Node ViewNode(const Node& a_camera)
 	{
@@ -198,16 +192,6 @@ namespace Pose
 		SetRot(out, { c[2], c[0], c[1] });
 		return out;
 	}
-	// a turn of the view, for that order: camera' = ForCamera(turn) * camera
-	inline Mat ForCamera(const Mat& a_turn)
-	{
-		constexpr int from[3] = { 1, 2, 0 };
-		Mat           r{};
-		for (int i = 0; i < 3; ++i)
-			for (int j = 0; j < 3; ++j) r[i][j] = a_turn[from[i]][from[j]];
-		return r;
-	}
-
 	// the view's directions in world space
 	struct View
 	{
