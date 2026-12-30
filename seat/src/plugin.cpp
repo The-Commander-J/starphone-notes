@@ -956,8 +956,8 @@ namespace
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
 		p += std::string(R"({"kv":["Arm",")") + (!g_loaded ? "Einstellungen werden gelesen" : !g_contact ? "nicht erfasst" : g_active ? "angepasst" : "unverändert") + R"("]},)";
 		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
-		p += std::string(R"({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)") + (g_hideRight ? "0" : "1") + "},";
-		p += R"({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)" +
+		p += std::string(R"j({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)j") + (g_hideRight ? "0" : "1") + "},";
+		p += R"j({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)j" +
 		     std::to_string(int(g_mode)) + "},";
 		int changed = (g_mode != Mode::kAuto) + !g_hideRight;
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
