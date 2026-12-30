@@ -108,18 +108,28 @@ namespace
 		std::uint32_t state1 = 0;      // the actor's state bits, for the log only
 		std::uint32_t state2 = 0;
 		bool          shipHud = false;
+		bool          pilot = false;   // at the controls of a ship
 		bool          bodyHidden = false;  // the game hides the 1st-person body (player +0x112A bit 4)
 
 		bool operator==(const Situation&) const = default;
 
 		bool Flying() const
 		{
-			return shipHud || (camera >= RE::CameraState::kFlight && camera <= RE::CameraState::kShipCombatOrbit);
+			return shipHud || pilot || (camera >= RE::CameraState::kFlight && camera <= RE::CameraState::kShipCombatOrbit);
 		}
+		// in the pilot's seat, seen from the cockpit
+		bool Cockpit() const { return (pilot || shipHud) && camera == RE::CameraState::kFirstPerson; }
 		bool Seated() const { return occupied != 0 || Flying(); }
 		// neither sitting down (0x0800) nor standing up (0x1800); seen in the log of 0.2.0
 		bool Settled() const { return occupied != 0 && !Flying() && (state2 & 0x1800) == 0x1000; }
 	} g_now;
+
+	bool AtTheControls()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* ship = player ? player->GetSpaceship() : nullptr;
+		return ship && ship->GetSpaceshipPilot() == player;
+	}
 
 	Situation Look()
 	{
@@ -150,14 +160,15 @@ namespace
 			s.bodyHidden = (ReadAt<std::uint8_t>(base + 0x112A) & 0x10) != 0;
 		}
 		s.shipHud = MenuOpen("SpaceshipHudMenu");
+		s.pilot = AtTheControls();
 		return s;
 	}
 
 	void LogSituation(const Situation& a_s)
 	{
-		REX::INFO("situation: phone {} | camera {} | furniture current {:08X} occupied {:08X} | state {:08X} {:08X} | ship HUD {} | body hidden {} | flying {} seated {}",
+		REX::INFO("situation: phone {} | camera {} | furniture current {:08X} occupied {:08X} | state {:08X} {:08X} | ship HUD {} pilot {} | body hidden {} | flying {} seated {}",
 			a_s.phoneOut ? "out" : "away", a_s.camera >= 0 ? kCameraNames[a_s.camera] : "?", a_s.current, a_s.occupied, a_s.state1,
-			a_s.state2, a_s.shipHud, a_s.bodyHidden, a_s.Flying(), a_s.Seated());
+			a_s.state2, a_s.shipHud, a_s.pilot, a_s.bodyHidden, a_s.Flying(), a_s.Seated());
 	}
 
 	// ---- the phone's model: taken when the engine attaches it to the hand ----
@@ -926,7 +937,14 @@ namespace
 		 { "Neigung", "nach vorn / nach hinten", 45, 45 }, { "Drehung", "seitlich", 45, 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45, 45 }, { "Blickhöhe", "runter / hoch", 30, 30 } };
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
-	int             g_steps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
+	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
+	int             g_shipSteps[kLineCount]{};  // the pilot's seat has its own; its defaults are still to be found
+	constexpr int   kShipDefaults[kLineCount]{};
+	bool            g_inShip = false;  // which of the two is in use and on the page
+
+	int*       Steps() { return g_inShip ? g_shipSteps : g_seatSteps; }
+	const int* Defaults() { return g_inShip ? kShipDefaults : kDefaults; }
+
 	Clock::time_point g_saveAt{};  // a change is written a second after the last one
 	bool              g_contact = false;  // the arm was found
 	bool              g_active = false;   // the pose is on it now: only then the lines can be changed
@@ -960,10 +978,12 @@ namespace
 		p += R"j({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)j" +
 		     std::to_string(int(g_mode)) + "},";
 		int changed = (g_mode != Mode::kAuto) + !g_hideRight;
+		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
-			const int  v = g_steps[i];
-			const auto value = v == kDefaults[i] ? ValueText(i, v) + " (Standard)" : ValueText(i, v) + " (Standard " + ValueText(i, kDefaults[i]) + ")";
-			changed += v != kDefaults[i];
+			if (g_inShip && i == kEyes) continue;  // the pilot's eyes stay where they are
+			const int  v = Steps()[i];
+			const auto value = v == Defaults()[i] ? ValueText(i, v) + " (Standard)" : ValueText(i, v) + " (Standard " + ValueText(i, Defaults()[i]) + ")";
+			changed += v != Defaults()[i];
 			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
 			     R"(:{n}","min":)" + std::to_string(-kLines[i].down) + R"(,"max":)" + std::to_string(kLines[i].up) + R"(,"start":)" +
 			     std::to_string(v) + "},";
@@ -982,7 +1002,7 @@ namespace
 	void TakeSteps()
 	{
 		std::lock_guard lk(g_armLock);
-		for (int i = 0; i < kEyes; ++i) g_armSteps[i] = g_steps[i];
+		for (int i = 0; i < kEyes; ++i) g_armSteps[i] = Steps()[i];
 	}
 
 	// kept by the phone for the character being played
@@ -991,10 +1011,12 @@ namespace
 		std::ostringstream out;
 		Pose::Save(out, Pose::Hold{});  // no longer used; kept so that settings of 0.5.0 stay readable
 		out << "mode " << int(g_mode) << "\nsteps";
-		for (int v : g_steps) out << ' ' << v;
-		out << "\nright " << int(g_hideRight.load()) << '\n';
+		for (int v : g_seatSteps) out << ' ' << v;
+		out << "\nright " << int(g_hideRight.load()) << "\nship";
+		for (int v : g_shipSteps) out << ' ' << v;
+		out << '\n';
 		std::string steps;
-		for (int v : g_steps) steps += " " + std::to_string(v);
+		for (int v : g_seatSteps) steps += " " + std::to_string(v);
 		if (g_phone->StoreSet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, out.str().c_str()) == 0) REX::INFO("pose: saved, steps{}", steps);
 		else REX::ERROR("pose: the phone did not save it");
 	}
@@ -1002,7 +1024,7 @@ namespace
 	void LoadPose()
 	{
 		Pose::Hold    hold;
-		int           mode = 0, hide = 1, steps[kLineCount]{};
+		int           mode = 0, hide = 1, steps[kLineCount]{}, ship[kLineCount]{};
 		std::ranges::copy(kDefaults, steps);
 		char          text[8192]{};
 		if (g_phone->StoreGet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, text, sizeof(text)) < 0) {
@@ -1016,6 +1038,9 @@ namespace
 				steps[i] = std::clamp(steps[i], -kLines[i].down, kLines[i].up);
 			}
 			if (!(in >> tag >> hide) || tag != "right") hide = 1;  // not there before 0.5.2
+			bool cockpit = bool(in >> tag) && tag == "ship";      // not there before 0.6.0
+			for (int i = 0; cockpit && i < kLineCount; ++i) cockpit = bool(in >> ship[i]);
+			for (int i = 0; i < kLineCount; ++i) ship[i] = cockpit ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
 			if (good) {
 				REX::INFO("pose: loaded, mode {}, steps {} {} {} {} {} {} {}", mode, steps[0], steps[1], steps[2], steps[3], steps[4], steps[5], steps[6]);
 			} else {
@@ -1026,15 +1051,16 @@ namespace
 		}
 		g_mode = Mode(mode);
 		g_hideRight = hide != 0;
-		std::ranges::copy(steps, g_steps);
+		std::ranges::copy(steps, g_seatSteps);
+		std::ranges::copy(ship, g_shipSteps);
 		TakeSteps();
 	}
 
 	void SetLine(int a_line, int a_steps)
 	{
 		a_steps = std::clamp(a_steps, -kLines[a_line].down, kLines[a_line].up);
-		if (a_steps == g_steps[a_line] || !g_loaded) return;
-		g_steps[a_line] = a_steps;
+		if (a_steps == Steps()[a_line] || !g_loaded) return;
+		Steps()[a_line] = a_steps;
 		TakeSteps();
 		g_saveAt = Clock::now() + 1s;
 	}
@@ -1063,7 +1089,7 @@ namespace
 			run = line == lastLine && run * by >= 0 && now - lastKey < 300ms ? run + by : 0;
 			lastLine = line;
 			lastKey = now;
-			SetLine(line, g_steps[line] + (line < 3 && std::abs(run) >= 10 ? 3 * by : by));
+			SetLine(line, Steps()[line] + (line < 3 && std::abs(run) >= 10 ? 3 * by : by));
 			ShowPage();
 			return 1;
 		} else if (a_event->type == STARPHONE_EVENT_LINK) {
@@ -1079,7 +1105,7 @@ namespace
 				g_saveAt = Clock::now() + 1s;
 				REX::INFO("app: mode {}", int(g_mode));
 			} else if (target == "reset") {
-				std::ranges::copy(kDefaults, g_steps);
+				std::copy_n(Defaults(), kLineCount, Steps());
 				g_mode = Mode::kAuto;
 				g_hideRight = true;
 				TakeSteps();
@@ -1091,6 +1117,7 @@ namespace
 	}
 
 	// heights of everything, and where the hand is as seen from the eyes
+	void LogCockpit();
 	void LogPlace(const char* a_when)
 	{
 		auto*      camera = CameraRoot();
@@ -1109,6 +1136,7 @@ namespace
 			lens ? std::format("{:.3f}", lens->world.translate.z - feet) : "none", picture,
 			root ? std::format("{:.3f}", root->world.translate.z - feet) : "none", v.fwd[2], g_weight.load(), g_rootUpdates.exchange(0), g_poseUpdates.exchange(0));
 		LogArms();
+		if (g_now.Flying()) LogCockpit();
 	}
 
 	// ---- the height of the eyes, from the task ----
@@ -1143,12 +1171,191 @@ namespace
 		in.phone = g_now.phoneOut;
 		in.seated = g_now.Settled();
 		in.weight = weight;
-		in.raise = g_steps[kEyes] * kEyesStep * own * own * (3.0F - 2.0F * own);
+		in.raise = g_seatSteps[kEyes] * kEyesStep * own * own * (3.0F - 2.0F * own);
 		in.eyes = c.trans[2] - feet;
 		in.dt = a_dt;
 		g_level.Update(in);
 		g_cameraDrop = g_level.Drop();
 		LowerCamera();
+	}
+
+	// ---- taking the phone out in the pilot's seat ----
+	// The phone asks the game for ActionDataSlateOpen, and in the pilot's seat the game refuses it (log of 0.5.5). When that
+	// happens, the same action is asked for once more with the conditions of its 1st-person idles lifted, and if that is
+	// refused too, the idle's event goes to the player's animation graph directly, the way the phone enters its camera
+	// pose. If the graph takes neither, the phone hears "refused" as before and stays away.
+
+	constexpr std::uint32_t kOpenAction = 0x0001901F, kCloseAction = 0x000222CD;
+
+	using Perform_t = bool (*)(void*);
+	Perform_t g_performOrig = nullptr;
+	bool      g_byUs = false;  // the phone was taken out by our own means
+
+	std::string Lower(const char* a_text)
+	{
+		std::string s = a_text ? a_text : "";
+		for (char& c : s) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;
+		return s;
+	}
+
+	std::string Hex(std::uintptr_t a_addr, std::size_t a_size)
+	{
+		std::string s;
+		for (std::size_t i = 0; i < a_size; i += 8) s += std::format(" {:016X}", ReadAt<std::uint64_t>(a_addr + i));
+		return s;
+	}
+
+	// the 1st-person idles that have to do with the slate; looked up once
+	const std::vector<RE::TESIdleForm*>& SlateIdles()
+	{
+		static std::vector<RE::TESIdleForm*> found;
+		static bool              done = false;
+		if (std::exchange(done, true)) return found;
+		const auto data = reinterpret_cast<std::uintptr_t>(RE::TESDataHandler::GetSingleton());
+		const auto idle = std::to_underlying(RE::FormType::kIDLE);
+		// where the lists start differs between descriptions of this version (0x78 or 0x70): the one that holds idles is it
+		for (const std::uintptr_t start : { 0x78, 0x70 }) {
+			const auto list = data + start + 0x18 * idle + 0x08;
+			const auto count = ReadAt<std::uint32_t>(list);
+			const auto items = ReadPtr(list + 0x08);
+			const auto first = ReadPtr(items);
+			if (!data || !first || count > 200000 || ReadAt<std::uint8_t>(first + 0x2E) != idle) continue;
+			for (std::uint32_t i = 0; i < count; ++i) {
+				auto* form = reinterpret_cast<RE::TESIdleForm*>(ReadPtr(items + 8 * i));
+				if (!form || ReadAt<std::uint8_t>(reinterpret_cast<std::uintptr_t>(form) + 0x2E) != idle) continue;
+				if (Lower(form->formEditorID.c_str()).find("dataslate") == std::string::npos && Lower(form->animEventName.c_str()).find("dataslate") == std::string::npos) continue;
+				if (Lower(form->behaviorGraphName.c_str()).find("1stperson") != std::string::npos) found.push_back(form);
+				if (found.size() > 64) break;
+				REX::INFO("idle: {:08X} '{}' graph '{}' event '{}' file '{}' parent {:08X}", form->GetFormID(), form->formEditorID.c_str(), form->behaviorGraphName.c_str(),
+					form->animEventName.c_str(), form->animFileName.c_str(), form->parentIdle ? form->parentIdle->GetFormID() : 0);
+				int n = 0;
+				for (auto c = reinterpret_cast<std::uintptr_t>(form->conditions.head); c && n < 12; c = ReadPtr(c + 8), ++n) REX::INFO("  condition{}", Hex(c, 0x40));
+			}
+			REX::INFO("idle: {} idles at {:X}, {} for the slate in 1st person", count, start, found.size());
+			break;
+		}
+		if (found.empty()) REX::WARN("idle: none found for the slate");
+		return found;
+	}
+
+	// takes the conditions off the slate's 1st-person idles and what they hang below, for one call
+	class Lifted
+	{
+	public:
+		Lifted()
+		{
+			for (auto* form : SlateIdles()) {
+				RE::TESForm* f = form;
+				for (int depth = 0; f && depth < 8 && f->Is(RE::FormType::kIDLE); ++depth) {
+					auto* idle = static_cast<RE::TESIdleForm*>(f);
+					if (std::ranges::none_of(_was, [&](const auto& w) { return w.first == idle; })) {
+						_was.emplace_back(idle, idle->conditions.head);
+						idle->conditions.head = nullptr;
+					}
+					f = idle->parentIdle;
+				}
+			}
+		}
+		~Lifted()
+		{
+			for (auto& [idle, head] : _was) idle->conditions.head = head;
+		}
+		Lifted(const Lifted&) = delete;
+		Lifted& operator=(const Lifted&) = delete;
+
+	private:
+		std::vector<std::pair<RE::TESIdleForm*, RE::TESConditionItem*>> _was;
+	};
+
+	bool Notify(const char* a_event)
+	{
+		const auto player = reinterpret_cast<std::uintptr_t>(RE::PlayerCharacter::GetSingleton());
+		if (!player || !a_event || !*a_event) return false;
+		const RE::BSFixedString event(a_event);
+		const auto              holder = player + 0x60;
+		using fn_t = bool (*)(std::uintptr_t, const RE::BSFixedString*, std::uintptr_t);
+		const bool ok = (*reinterpret_cast<fn_t* const*>(holder))[1](holder, &event, 0);
+		REX::INFO("cockpit: event '{}' -> {}", a_event, ok ? "taken" : "refused");
+		return ok;
+	}
+
+	bool NotifySlate(bool a_open)
+	{
+		for (auto* form : SlateIdles()) {
+			const std::string text = Lower(form->formEditorID.c_str()) + " " + Lower(form->animEventName.c_str());
+			const auto        has = [&](const char* a_word) { return text.find(a_word) != std::string::npos; };
+			const bool        closes = has("close") || has("unequip") || has("lower") || has("stop") || has("exit");
+			const bool        opens = !closes && (has("open") || has("equip") || has("raise") || has("start") || has("enter"));
+			if ((a_open ? opens : closes) && Notify(form->animEventName.c_str())) return true;
+		}
+		return Notify(a_open ? "DataSlateOpen" : "DataSlateClose");
+	}
+
+	std::string EventOf(void* a_data)  // the event the action chose
+	{
+		const auto* text = reinterpret_cast<const RE::BSFixedString*>(static_cast<std::uint8_t*>(a_data) + 0x30);
+		return ReadPtr(reinterpret_cast<std::uintptr_t>(text)) ? text->c_str() : "";
+	}
+
+	bool Perform_Hook(void* a_data)
+	{
+		const auto data = reinterpret_cast<std::uintptr_t>(a_data);
+		auto*      player = RE::PlayerCharacter::GetSingleton();
+		auto*      action = data ? *reinterpret_cast<RE::TESForm* const*>(data + 0x18) : nullptr;
+		const auto id = action ? action->GetFormID() : 0;
+		if ((id != kOpenAction && id != kCloseAction) || !player || *reinterpret_cast<void* const*>(data + 0x08) != player) return g_performOrig(a_data);
+
+		alignas(16) std::uint8_t copy[0x80];  // as it was asked, for the second try (the phone's own has this size)
+		std::memcpy(copy, a_data, sizeof(copy));
+		const bool open = id == kOpenAction;
+		const auto now = Look();
+		bool       ok = g_performOrig(a_data);
+		REX::INFO("action: {} -> {} (event '{}', cockpit {}, by us {})", open ? "open" : "close", ok, EventOf(a_data), now.Cockpit(), g_byUs);
+		if (ok) {
+			g_byUs = false;
+			return true;
+		}
+		if (open ? !now.Cockpit() : !g_byUs) return false;
+		LogSituation(now);
+		LogCockpit();
+		{
+			const Lifted lifted;
+			ok = g_performOrig(copy);
+		}
+		REX::INFO("cockpit: {} without conditions -> {} (event '{}')", open ? "open" : "close", ok, EventOf(copy));
+		if (!ok) ok = NotifySlate(open);
+		if (open) {
+			g_byUs = ok;
+			return ok;
+		}
+		g_byUs = false;
+		return true;  // it is put away for the phone in any case, so that the ship's controls come back
+	}
+
+	// what there is to see of the player in the cockpit
+	void LogCockpit()
+	{
+		const auto first = FirstPerson3D();
+		const auto body = Body3D();
+		const auto model = PhoneModel();
+		const auto text = [](RE::NiAVObject* a_obj) {
+			if (!a_obj) return std::string("none");
+			const auto& w = AsNode(a_obj->world);
+			return std::format("'{}' flags {:X} at {:.2f} {:.2f} {:.2f} scale {:.2f}, top '{}'", NameOf(a_obj), a_obj->flags, w.trans[0], w.trans[1], w.trans[2], w.scale, NameOf(TopOf(a_obj)));
+		};
+		REX::INFO("cockpit: 1st person {} | body {} | phone {} | camera {}", text(first.get()), text(body.get()), text(model.get()), text(CameraRoot()));
+	}
+
+	void InstallAction()
+	{
+		auto** at = reinterpret_cast<void**>(REL::ID(936442).address());  // the game's own pointer to PerformAction
+		if (!ReadPtr(reinterpret_cast<std::uintptr_t>(at)) || !InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(at)))) {
+			REX::WARN("cockpit: the game's action function is not where it was; no phone in the pilot's seat");
+			return;
+		}
+		g_performOrig = reinterpret_cast<Perform_t>(*at);  // first: the hook can run at once on another thread
+		void* old = nullptr;
+		if (!PatchSlot(at, reinterpret_cast<void*>(&Perform_Hook), old)) REX::ERROR("cockpit: the action function could not be hooked");
 	}
 
 	// ---- no tile on the phone's home screen ----
@@ -1321,6 +1528,11 @@ namespace
 			}
 		}
 		const bool want = out && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
+		if (const bool ship = g_now.Cockpit(); ship != g_inShip && (out || weight <= 0.0F)) {
+			g_inShip = ship;
+			TakeSteps();
+			ShowPage();
+		}
 		if (out) FindSkeletons();
 		const bool contact = HaveArm();
 		if (contact != g_contact || want != g_active) {
@@ -1376,6 +1588,7 @@ namespace
 		}
 		g_cameraDrop = 0.0F;
 		g_levelStale = true;
+		g_byUs = false;
 		g_loaded = false;  // maybe another character next
 	}
 
@@ -1453,6 +1666,7 @@ namespace
 			else HideTile(reinterpret_cast<std::uintptr_t>(phone));
 			ShowPage();
 		} else if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad && g_phone) {
+			InstallAction();
 			if (auto* src = RE::SaveLoadEvent::GetEventSource()) src->RegisterSink(&g_saveLoadSink);
 			if (const auto* tasks = SFSE::GetTaskInterface()) tasks->AddPermanentTask([]() { Tick(); });
 		}
