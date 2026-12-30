@@ -3,9 +3,10 @@
 1. **Öffnen:** Schiff steht (gelandet, angedockt), freier Flug, Reiseflug und Kampf.
 2. **Gesperrt:** Start, Landung, Andocken, Gravsprung.
 3. **Kein automatisches Wegstecken.** Nur der Spieler steckt das StarPhone weg, auch bei Angriff.
-4. **Steuerung:** noch offen, vor allem im Kampf (Vorschlag: Steuerkreuz, A und B ans StarPhone, Sticks und Waffen beim Schiff).
+4. **Steuerung:** Steuerkreuz, A und B bedienen nur das StarPhone, die Sticks bleiben beim Schiff, Kurs und Tempo werden gehalten.
+   Waffen, Schub und Energieverteilung sind aus, solange es draußen ist, auch im Kampf.
 5. **Ansicht:** nur Cockpitansicht; aus der Außenansicht erst ins Cockpit und danach zurück.
 6. **Nur der Pilotensitz.** Andere Sitze laufen über die Sitzhaltung.
 7. **Eigene Haltungswerte** fürs Cockpit, getrennt von denen im Sitz.
-8. **Im Kampf nur FleetLink** (Taktikkarte, Flottenbefehle): Das StarPhone öffnet direkt dort; wer FleetLink verlässt, steckt es weg.
-   War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
+8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
+   Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
