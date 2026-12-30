@@ -11,8 +11,9 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.0 (erster Versuch)
+## Stand 0.6.1
 
-Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5). 0.6.0 fragt dort noch einmal ohne die Bedingungen
-der zugehörigen Idles und schickt sonst das Ereignis direkt an den Animationsgraphen. Die Sperren aus 2 und 8, die Steuerung aus 4
-und der Wechsel aus der Außenansicht (5) fehlen noch.
+Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
+nicht an (Protokoll zu 0.6.0). 0.6.1 meldet dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
+die Augen: in die Szene, in der auch die Figur steckt, an der Stelle, an der die Hand es zuletzt gehalten hat (wird beim normalen
+Herausholen gemerkt). Die Sperren aus 2 und 8, die Steuerung aus 4 und der Wechsel aus der Außenansicht (5) fehlen noch.

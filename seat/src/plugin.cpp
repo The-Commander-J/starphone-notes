@@ -938,7 +938,7 @@ namespace
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
 	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
-	int             g_shipSteps[kLineCount]{};  // the pilot's seat has its own; its defaults are still to be found
+	int             g_shipSteps[kLineCount]{};  // the pilot's seat has its own
 	constexpr int   kShipDefaults[kLineCount]{};
 	bool            g_inShip = false;  // which of the two is in use and on the page
 
@@ -1118,6 +1118,7 @@ namespace
 
 	// heights of everything, and where the hand is as seen from the eyes
 	void LogCockpit();
+	void DropHeld();
 	void LogPlace(const char* a_when)
 	{
 		auto*      camera = CameraRoot();
@@ -1180,121 +1181,100 @@ namespace
 	}
 
 	// ---- taking the phone out in the pilot's seat ----
-	// The phone asks the game for ActionDataSlateOpen, and in the pilot's seat the game refuses it (log of 0.5.5). When that
-	// happens, the same action is asked for once more with the conditions of its 1st-person idles lifted, and if that is
-	// refused too, the idle's event goes to the player's animation graph directly, the way the phone enters its camera
-	// pose. If the graph takes neither, the phone hears "refused" as before and stays away.
+	// The phone asks the game for ActionDataSlateOpen, and in the pilot's seat the game refuses it (log of 0.5.5); the
+	// animation graph does not take the event there either (log of 0.6.0). So there is no arm to hold it. The phone is told
+	// that it is out, and its model is held in front of the eyes from here, where the hand last held it.
+	// How a model is made and put into the scene comes from OSF Animation (ozooma10, GPL-3.0): Clone3D of an item without a
+	// requester, NiNode vtable slots 84 (attach) and 87 (detach), NiAVObject slot 73 (update).
 
-	constexpr std::uint32_t kOpenAction = 0x0001901F, kCloseAction = 0x000222CD;
+	constexpr std::uint32_t kOpenAction = 0x0001901F, kCloseAction = 0x000222CD, kLenderItem = 0x0000000A;  // the digipick
+	constexpr const char*   kHoldKey = "hold1";
 
 	using Perform_t = bool (*)(void*);
-	Perform_t g_performOrig = nullptr;
-	bool      g_byUs = false;  // the phone was taken out by our own means
+	Perform_t                     g_performOrig = nullptr;
+	std::atomic_bool              g_byUs{ false };  // the phone was taken out by our own means
+	std::mutex                    g_heldLock;
+	RE::NiPointer<RE::NiAVObject> g_held;  // the model we show
+	Node                          g_hold{};  // the phone as seen from the eyes while a hand holds it
+	bool                          g_haveHold = false;
 
-	std::string Lower(const char* a_text)
+	void AttachTo(RE::NiAVObject* a_parent, RE::NiAVObject* a_child)
 	{
-		std::string s = a_text ? a_text : "";
-		for (char& c : s) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;
-		return s;
+		using fn_t = void (*)(RE::NiAVObject*, RE::NiAVObject*, bool);
+		reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_parent))[84])(a_parent, a_child, true);
 	}
 
-	std::string Hex(std::uintptr_t a_addr, std::size_t a_size)
+	void Detach(RE::NiAVObject* a_child)
+	{
+		auto* parent = static_cast<RE::NiAVObject*>(a_child->parent);
+		using fn_t = void (*)(RE::NiAVObject*, RE::NiAVObject*);
+		if (parent) reinterpret_cast<fn_t>((*reinterpret_cast<void***>(parent))[87])(parent, a_child);
+	}
+
+	void UpdateWorlds(RE::NiAVObject* a_obj)
+	{
+		alignas(16) std::uint8_t data[0x60]{};
+		using fn_t = void* (*)(RE::NiAVObject*, void*);
+		reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_obj))[73])(a_obj, data);
+	}
+
+	// A new copy of the phone's model. Only items can be copied this way and the phone has none, so one of the game's lends
+	// itself: for this one call its model is the phone's.
+	RE::NiPointer<RE::NiAVObject> MakeModel()
+	{
+		RE::NiPointer<RE::NiAVObject> model;
+		auto* anio = RE::TESForm::LookupByEditorID<RE::TESObjectANIO>(RE::BSFixedString{ "AnimObjectStarPhone" });
+		auto* form = RE::TESForm::LookupByID(kLenderItem);
+		if (!anio || !form || !form->Is(RE::FormType::kMISC)) {
+			REX::ERROR("cockpit: phone model {}, lender {}", anio ? "found" : "missing", form ? "of another kind" : "missing");
+			return model;
+		}
+		auto*                   item = static_cast<RE::TESObjectMISC*>(form);
+		const RE::BSFixedString own = item->model;
+		REX::INFO("cockpit: making '{}' through {:08X} '{}'", anio->model.c_str(), kLenderItem, own.c_str());
+		item->model = anio->model;
+		item->Clone3D(nullptr, model);
+		item->model = own;
+		if (!model) {
+			REX::ERROR("cockpit: no model was made");
+		} else if (model->parent || !AsObject(reinterpret_cast<std::uintptr_t>(model.get()))) {
+			REX::ERROR("cockpit: what was made is not a free scene object");
+			model.reset();
+		} else {
+			std::uint16_t count = 0;
+			auto* const*  kids = Children(model.get(), count);
+			std::string   names;
+			for (std::uint16_t i = 0; kids && i < count && i < 12; ++i) names += std::string(" ") + NameOf(kids[i]);
+			REX::INFO("cockpit: made '{}' flags {:X} with{}", NameOf(model.get()), model->flags, names);
+		}
+		return model;
+	}
+
+	std::string HoldText()
 	{
 		std::string s;
-		for (std::size_t i = 0; i < a_size; i += 8) s += std::format(" {:016X}", ReadAt<std::uint64_t>(a_addr + i));
-		return s;
+		for (const auto& row : g_hold.rot) s += std::format("{:.5f} {:.5f} {:.5f} ", row[0], row[1], row[2]);
+		return s + std::format("{:.5f} {:.5f} {:.5f}", g_hold.trans[0], g_hold.trans[1], g_hold.trans[2]);
 	}
 
-	// the 1st-person idles that have to do with the slate; looked up once
-	const std::vector<RE::TESIdleForm*>& SlateIdles()
+	void SetHold(const Node& a_hold, const char* a_from)
 	{
-		static std::vector<RE::TESIdleForm*> found;
-		static bool              done = false;
-		if (std::exchange(done, true)) return found;
-		const auto data = reinterpret_cast<std::uintptr_t>(RE::TESDataHandler::GetSingleton());
-		const auto idle = std::to_underlying(RE::FormType::kIDLE);
-		// where the lists start differs between descriptions of this version (0x78 or 0x70): the one that holds idles is it
-		for (const std::uintptr_t start : { 0x78, 0x70 }) {
-			const auto list = data + start + 0x18 * idle + 0x08;
-			const auto count = ReadAt<std::uint32_t>(list);
-			const auto items = ReadPtr(list + 0x08);
-			const auto first = ReadPtr(items);
-			if (!data || !first || count > 200000 || ReadAt<std::uint8_t>(first + 0x2E) != idle) continue;
-			for (std::uint32_t i = 0; i < count; ++i) {
-				auto* form = reinterpret_cast<RE::TESIdleForm*>(ReadPtr(items + 8 * i));
-				if (!form || ReadAt<std::uint8_t>(reinterpret_cast<std::uintptr_t>(form) + 0x2E) != idle) continue;
-				if (Lower(form->formEditorID.c_str()).find("dataslate") == std::string::npos && Lower(form->animEventName.c_str()).find("dataslate") == std::string::npos) continue;
-				if (Lower(form->behaviorGraphName.c_str()).find("1stperson") != std::string::npos) found.push_back(form);
-				if (found.size() > 64) break;
-				REX::INFO("idle: {:08X} '{}' graph '{}' event '{}' file '{}' parent {:08X}", form->GetFormID(), form->formEditorID.c_str(), form->behaviorGraphName.c_str(),
-					form->animEventName.c_str(), form->animFileName.c_str(), form->parentIdle ? form->parentIdle->GetFormID() : 0);
-				int n = 0;
-				for (auto c = reinterpret_cast<std::uintptr_t>(form->conditions.head); c && n < 12; c = ReadPtr(c + 8), ++n) REX::INFO("  condition{}", Hex(c, 0x40));
-			}
-			REX::INFO("idle: {} idles at {:X}, {} for the slate in 1st person", count, start, found.size());
-			break;
-		}
-		if (found.empty()) REX::WARN("idle: none found for the slate");
-		return found;
+		g_hold = a_hold;
+		g_hold.scale = 1.0F;
+		Pose::SetRot(g_hold, Pose::Orthonormal(Pose::RotOf(g_hold)));
+		g_haveHold = true;
+		REX::INFO("cockpit: the hand holds the phone at {} ({})", HoldText(), a_from);
 	}
 
-	// takes the conditions off the slate's 1st-person idles and what they hang below, for one call
-	class Lifted
+	void ReadHold()
 	{
-	public:
-		Lifted()
-		{
-			for (auto* form : SlateIdles()) {
-				RE::TESForm* f = form;
-				for (int depth = 0; f && depth < 8 && f->Is(RE::FormType::kIDLE); ++depth) {
-					auto* idle = static_cast<RE::TESIdleForm*>(f);
-					if (std::ranges::none_of(_was, [&](const auto& w) { return w.first == idle; })) {
-						_was.emplace_back(idle, idle->conditions.head);
-						idle->conditions.head = nullptr;
-					}
-					f = idle->parentIdle;
-				}
-			}
-		}
-		~Lifted()
-		{
-			for (auto& [idle, head] : _was) idle->conditions.head = head;
-		}
-		Lifted(const Lifted&) = delete;
-		Lifted& operator=(const Lifted&) = delete;
-
-	private:
-		std::vector<std::pair<RE::TESIdleForm*, RE::TESConditionItem*>> _was;
-	};
-
-	bool Notify(const char* a_event)
-	{
-		const auto player = reinterpret_cast<std::uintptr_t>(RE::PlayerCharacter::GetSingleton());
-		if (!player || !a_event || !*a_event) return false;
-		const RE::BSFixedString event(a_event);
-		const auto              holder = player + 0x60;
-		using fn_t = bool (*)(std::uintptr_t, const RE::BSFixedString*, std::uintptr_t);
-		const bool ok = (*reinterpret_cast<fn_t* const*>(holder))[1](holder, &event, 0);
-		REX::INFO("cockpit: event '{}' -> {}", a_event, ok ? "taken" : "refused");
-		return ok;
-	}
-
-	bool NotifySlate(bool a_open)
-	{
-		for (auto* form : SlateIdles()) {
-			const std::string text = Lower(form->formEditorID.c_str()) + " " + Lower(form->animEventName.c_str());
-			const auto        has = [&](const char* a_word) { return text.find(a_word) != std::string::npos; };
-			const bool        closes = has("close") || has("unequip") || has("lower") || has("stop") || has("exit");
-			const bool        opens = !closes && (has("open") || has("equip") || has("raise") || has("start") || has("enter"));
-			if ((a_open ? opens : closes) && Notify(form->animEventName.c_str())) return true;
-		}
-		return Notify(a_open ? "DataSlateOpen" : "DataSlateClose");
-	}
-
-	std::string EventOf(void* a_data)  // the event the action chose
-	{
-		const auto* text = reinterpret_cast<const RE::BSFixedString*>(static_cast<std::uint8_t*>(a_data) + 0x30);
-		return ReadPtr(reinterpret_cast<std::uintptr_t>(text)) ? text->c_str() : "";
+		char text[1024]{};
+		Node n{};
+		if (g_haveHold || g_phone->StoreGet(g_app, STARPHONE_STORE_GLOBAL, kHoldKey, text, sizeof(text)) < 0) return;
+		std::istringstream in(text);
+		in.imbue(std::locale::classic());
+		for (auto& row : n.rot) in >> row[0] >> row[1] >> row[2];
+		if (in >> n.trans[0] >> n.trans[1] >> n.trans[2]) SetHold(n, "kept");
 	}
 
 	bool Perform_Hook(void* a_data)
@@ -1305,31 +1285,100 @@ namespace
 		const auto id = action ? action->GetFormID() : 0;
 		if ((id != kOpenAction && id != kCloseAction) || !player || *reinterpret_cast<void* const*>(data + 0x08) != player) return g_performOrig(a_data);
 
-		alignas(16) std::uint8_t copy[0x80];  // as it was asked, for the second try (the phone's own has this size)
-		std::memcpy(copy, a_data, sizeof(copy));
 		const bool open = id == kOpenAction;
-		const auto now = Look();
-		bool       ok = g_performOrig(a_data);
-		REX::INFO("action: {} -> {} (event '{}', cockpit {}, by us {})", open ? "open" : "close", ok, EventOf(a_data), now.Cockpit(), g_byUs);
-		if (ok) {
-			g_byUs = false;
+		if (!open && g_byUs) {
+			REX::INFO("cockpit: put away");
+			g_byUs = false;  // the model goes with the next frames
 			return true;
 		}
-		if (open ? !now.Cockpit() : !g_byUs) return false;
-		LogSituation(now);
+		const auto now = Look();
+		const bool ok = g_performOrig(a_data);
+		REX::INFO("action: {} -> {} (cockpit {})", open ? "open" : "close", ok, now.Cockpit());
+		if (ok || !open || !now.Cockpit() || g_worldGone) return ok;
+		ReadHold();
+		if (!g_haveHold) {
+			REX::WARN("cockpit: how the hand holds the phone is not known yet: it must be taken out once elsewhere");
+			return false;
+		}
 		LogCockpit();
-		{
-			const Lifted lifted;
-			ok = g_performOrig(copy);
-		}
-		REX::INFO("cockpit: {} without conditions -> {} (event '{}')", open ? "open" : "close", ok, EventOf(copy));
-		if (!ok) ok = NotifySlate(open);
-		if (open) {
-			g_byUs = ok;
-			return ok;
-		}
+		std::lock_guard lk(g_heldLock);
+		if (!g_held) g_held = MakeModel();
+		g_byUs = bool(g_held);
+		return g_byUs;
+	}
+
+	// a load: the scene is gone or going, nothing in it is touched any more
+	void DropHeld()
+	{
+		std::lock_guard lk(g_heldLock);
+		new (&g_held) RE::NiPointer<RE::NiAVObject>();
 		g_byUs = false;
-		return true;  // it is put away for the phone in any case, so that the ship's controls come back
+	}
+
+	void HoldTick(float a_dt, bool a_out)
+	{
+		static float shown = 0, still = 0, next = 0;
+		Node         own, drawn;
+		const bool   first = g_now.camera == int(RE::CameraState::kFirstPerson) && EyesNow(own, drawn);
+
+		// while a hand holds it: where is it, once it is up?
+		still = a_out && !g_byUs && first ? still + a_dt : 0.0F;
+		if (still > 2.5F && still - a_dt <= 2.5F) {
+			if (const auto model = PhoneModel()) {
+				const Node seen = Pose::LocalOf(drawn, AsNode(model->world));
+				const Vec  at = Pose::TransOf(seen);
+				if (at[1] > 0.05F && Pose::Dot(at, at) < 1.0F) {
+					SetHold(seen, "seen");
+					if (g_phone->StoreSet(g_app, STARPHONE_STORE_GLOBAL, kHoldKey, HoldText().c_str()) != 0) REX::WARN("cockpit: the phone did not keep that");
+				} else {
+					REX::WARN("cockpit: the phone is at {:.2f} {:.2f} {:.2f} from the eyes, not in a hand in front of them", at[0], at[1], at[2]);
+				}
+			} else {
+				REX::WARN("cockpit: the phone in the hand was not found");
+			}
+		}
+
+		std::lock_guard lk(g_heldLock);
+		if (!g_held) {
+			shown = 0;
+			return;
+		}
+		shown = std::clamp(shown + (g_byUs && first ? a_dt : -a_dt) / 0.35F, 0.0F, 1.0F);
+		const auto body = Body3D();
+		auto*      scene = body ? static_cast<RE::NiAVObject*>(body->parent) : nullptr;
+		if (shown <= 0.0F || !first || !scene) {
+			if (g_held->parent) Detach(g_held.get());
+			if (!g_byUs) {
+				g_held.reset();
+				REX::INFO("cockpit: the model is gone again");
+			}
+			return;
+		}
+		// the player's settings, then a rise from below
+		Node        at = g_hold;
+		const auto* s = g_shipSteps;
+		const float turn = kTurnStep * std::numbers::pi_v<float> / 180.0F;
+		Pose::Mat   m = Pose::RotOf(at);
+		m = Pose::Mul(m, Pose::TurnWorld({ 1, 0, 0 }, s[3] * turn));
+		m = Pose::Mul(m, Pose::TurnWorld({ 0, 0, 1 }, s[4] * turn));
+		m = Pose::Mul(m, Pose::TurnWorld({ 0, 1, 0 }, s[5] * turn));
+		Pose::SetRot(at, Pose::Orthonormal(m));
+		at.trans[0] += s[1] * kMoveStep;
+		at.trans[1] += s[2] * kMoveStep;
+		at.trans[2] += s[0] * kMoveStep - 0.5F * (1.0F - shown * shown * (3.0F - 2.0F * shown));
+		Node world{};
+		Pose::ComposeWorld(drawn, at, world);
+		const bool fresh = g_held->parent != body->parent;
+		AsNode(g_held->local) = Pose::LocalOf(AsNode(scene->world), world);
+		if (fresh) AttachTo(scene, g_held.get());
+		UpdateWorlds(g_held.get());
+		next -= a_dt;
+		if (fresh || next <= 0.0F) {
+			next = 3.0F;
+			const Vec is = Pose::TransOf(Pose::LocalOf(drawn, AsNode(g_held->world)));
+			REX::INFO("cockpit: phone below '{}' at right/up/away {:.3f} {:.3f} {:.3f}, scale {:.2f}, flags {:X}", NameOf(scene), is[0], is[2], is[1],
+				g_held->world.scale, g_held->flags);
+		}
 	}
 
 	// what there is to see of the player in the cockpit
@@ -1527,17 +1576,19 @@ namespace
 				ShowPage();
 			}
 		}
-		const bool want = out && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
-		if (const bool ship = g_now.Cockpit(); ship != g_inShip && (out || weight <= 0.0F)) {
+		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
+		const bool held = g_byUs;  // no arm then
+		HoldTick(dt, out);
+		if (const bool ship = held; ship != g_inShip && (ship || weight <= 0.0F)) {
 			g_inShip = ship;
 			TakeSteps();
 			ShowPage();
 		}
-		if (out) FindSkeletons();
-		const bool contact = HaveArm();
-		if (contact != g_contact || want != g_active) {
+		if (out && !held) FindSkeletons();
+		const bool contact = held || HaveArm();
+		if (contact != g_contact || (want || held) != g_active) {
 			g_contact = contact;
-			g_active = want;
+			g_active = want || held;
 			ShowPage();
 		}
 		if (g_saveAt != Clock::time_point{} && now >= g_saveAt) {
@@ -1562,7 +1613,7 @@ namespace
 			}
 		}
 		g_weight = weight * weight * (3.0F - 2.0F * weight);
-		PlainTick(out);
+		PlainTick(out && !held);
 		// the hooks keep looking until our pose is out of every arm
 		static float rest = 10;
 		rest = out || weight > 0.0F ? 0.0F : rest + dt;
@@ -1588,7 +1639,7 @@ namespace
 		}
 		g_cameraDrop = 0.0F;
 		g_levelStale = true;
-		g_byUs = false;
+		DropHeld();
 		g_loaded = false;  // maybe another character next
 	}
 
