@@ -1576,9 +1576,9 @@ namespace
 				ShowPage();
 			}
 		}
-		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
 		const bool held = g_byUs;  // no arm then
 		HoldTick(dt, out);
+		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
 		if (const bool ship = held; ship != g_inShip && (ship || weight <= 0.0F)) {
 			g_inShip = ship;
 			TakeSteps();
