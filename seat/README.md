@@ -16,7 +16,7 @@ Lizenz: GPL-3.0. Das Verfahren für die Armknochen stammt aus `tuner.cpp` von
 
 ## Einstellen
 
-Hinsetzen, StarPhone öffnen, App „Sitzhaltung“. Hoch / runter wählt eine Zeile, links / rechts ändert sie sofort: Blickhöhe
+Hinsetzen, StarPhone öffnen, Settings → App settings → Sitzhaltung (keine eigene Kachel). Hoch / runter wählt eine Zeile, links / rechts ändert sie sofort: Blickhöhe
 (je 2 cm), Höhe, Seite, Abstand (je 1 cm), Neigung, Drehung, Kippen (je 2 Grad). Gespeichert wird von selbst,
 für jeden Charakter getrennt. „Automatisch“ wirkt nur im Sitzen.
 

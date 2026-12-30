@@ -1,9 +1,11 @@
 // The seated pose's math on made-up bones: offsets go on once, come out again, and survive the file.
 #include "eyes.h"
 #include "pose.h"
+#include "tile.h"
 
 #include <cstdio>
 #include <sstream>
+#include <vector>
 
 using namespace Pose;
 
@@ -111,8 +113,39 @@ static void ShiftStays()
 	CHECK(lens.trans[2] == -0.39F);
 }
 
+// the phone's list is a std::vector: ours goes in and out of it, and the others keep their places
+static void TileInAndOut()
+{
+	int                a[8]{};
+	std::vector<void*> apps;
+	static_assert(sizeof(apps) == sizeof(Tile::List));
+	auto& list = reinterpret_cast<Tile::List&>(apps);
+	apps.reserve(5);
+	for (int i = 0; i < 3; ++i) apps.push_back(&a[i]);
+	const auto  others = apps;
+	Tile::Place place;
+	apps.push_back(&a[7]);
+	Tile::Take(list, &a[7], place);
+	CHECK(apps == others);
+	Tile::Take(list, &a[7], place);  // not in it: nothing happens
+	CHECK(apps == others);
+	CHECK(Tile::Put(list, &a[7], &a[1], place) && Tile::Put(list, &a[7], &a[1], place));
+	CHECK(apps.size() == 4 && apps[3] == &a[7]);
+	apps.push_back(&a[3]);  // another one comes while ours is in
+	Tile::Take(list, &a[7], place);
+	CHECK(apps.size() == 4 && apps[2] == &a[2] && apps[3] == &a[3]);
+	apps.push_back(&a[4]);  // full
+	CHECK(apps.size() == apps.capacity());
+	const auto full = apps;
+	CHECK(Tile::Put(list, &a[7], &a[1], place) && apps[1] == &a[7] && apps.size() == 5);
+	Tile::Take(list, &a[7], place);
+	CHECK(apps == full);
+	CHECK(!Tile::Put(list, &a[7], nullptr, place) && apps == full);
+}
+
 int main()
 {
+	TileInAndOut();
 	ShiftStays();
 	for (const float fps : { 30.0F, 60.0F }) {
 		SimulateSeat(fps, 0.0F);

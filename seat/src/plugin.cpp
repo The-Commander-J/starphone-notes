@@ -12,6 +12,7 @@
 #include "StarPhoneAPI.h"
 #include "eyes.h"
 #include "pose.h"
+#include "tile.h"
 
 #include <algorithm>
 #include <array>
@@ -929,6 +930,7 @@ namespace
 	bool              g_contact = false;  // the arm was found
 	bool              g_active = false;   // the pose is on it now: only then the lines can be changed
 
+	std::atomic_bool  g_tileCheck{ false };  // Settings or our page closed: is the app still needed in the phone's list?
 	std::atomic_bool  g_loaded = false;   // this character's settings were read
 
 	Eyes::Level g_level;  // the task's
@@ -1041,6 +1043,8 @@ namespace
 		const int         line = LineOf(target);
 		if (a_event->type == STARPHONE_EVENT_OPEN) {
 			ShowPage();
+		} else if (a_event->type == STARPHONE_EVENT_CLOSE) {
+			g_tileCheck = true;
 		} else if (a_event->type == STARPHONE_EVENT_KEY) {
 			if (line < 0 || (a_event->key != STARPHONE_KEY_LEFT && a_event->key != STARPHONE_KEY_RIGHT)) return 0;
 			// held down, a move gets faster after ten steps
@@ -1137,10 +1141,127 @@ namespace
 		LowerCamera();
 	}
 
+	// ---- no tile on the phone's home screen ----
+	// The app is listed in the phone's Settings > App settings. The phone has no way to leave out the tile, and only opens
+	// apps that are in its list, which is also what the home screen shows. So ours is in that list only while Settings or
+	// its own page are open, when the home screen is not to be seen. If anything looks different in another version of the
+	// phone, the tile simply stays.
+
+	constexpr const char* kAppId = "the-commander-j.seat";
+
+	Tile::List*      g_apps = nullptr;      // the phone's own
+	void*            g_ownApp = nullptr;
+	void*            g_standIn = nullptr;   // Calendar: neither settings nor a card, so nobody misses it in Settings
+	Tile::Place      g_place;
+	std::atomic_bool g_settingsOpen{ false };
+
+	// an app of the phone: vtable, then its id
+	std::string IdOf(std::uintptr_t a_app)
+	{
+		char       id[32]{};
+		const auto at = ReadPtr(a_app + 8);
+		if (!at) return {};
+		for (std::size_t i = 0; i + 1 < sizeof(id); ++i) {
+			if (!SafeCopy(reinterpret_cast<const void*>(at + i), &id[i], 1)) return {};
+			if (!id[i]) break;
+		}
+		return id;
+	}
+
+	using AppCall_t = std::uintptr_t (*)(void*, void*, void*, void*);
+	AppCall_t g_settingsOpenOrig = nullptr, g_settingsCloseOrig = nullptr;
+
+	// both run on the game's thread with the phone's lock held
+	std::uintptr_t SettingsOpen_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
+	{
+		const auto r = g_settingsOpenOrig(a_1, a_2, a_3, a_4);
+		g_settingsOpen = true;
+		if (!Tile::Put(*g_apps, g_ownApp, g_standIn, g_place)) REX::WARN("tile: no room in the phone's list, the settings cannot be opened");
+		return r;
+	}
+
+	std::uintptr_t SettingsClose_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
+	{
+		const auto r = g_settingsCloseOrig(a_1, a_2, a_3, a_4);
+		g_settingsOpen = false;
+		g_tileCheck = true;
+		return r;
+	}
+
+	// from the task
+	void TileTick()
+	{
+		if (!g_apps || g_settingsOpen || !g_tileCheck.exchange(false)) return;
+		StarPhoneState st{};
+		st.size = sizeof(st);
+		if (g_phone->GetState(&st) == 0 && st.shown_app == g_app) return;  // its closing asks again
+		Tile::Take(*g_apps, g_ownApp, g_place);
+	}
+
+	// right after the app was registered, before the phone draws anything
+	void HideTile(std::uintptr_t a_phone)
+	{
+		const auto header = a_phone + ReadAt<std::uint32_t>(a_phone + 0x3C);
+		const auto size = ReadAt<std::uint32_t>(header + 0x50);
+		const auto count = ReadAt<std::uint16_t>(header + 0x06);
+		const auto sections = header + 0x18 + ReadAt<std::uint16_t>(header + 0x14);
+		const auto inside = [&](std::uintptr_t a) { return a >= a_phone && a < a_phone + size; };
+		void*      settings = nullptr;
+		for (int i = 0; i < count && i < 32 && !g_apps; ++i) {
+			const auto section = sections + std::uintptr_t(i) * 0x28;
+			if (!(ReadAt<std::uint32_t>(section + 0x24) & 0x80000000)) continue;  // only what can be written
+			const auto from = a_phone + ReadAt<std::uint32_t>(section + 0x0C), to = from + ReadAt<std::uint32_t>(section + 0x08);
+			for (auto at = from; at + sizeof(Tile::List) <= to && !g_apps; at += 8) {
+				const auto list = ReadAt<Tile::List>(at);
+				const auto begin = reinterpret_cast<std::uintptr_t>(list.begin), end = reinterpret_cast<std::uintptr_t>(list.end),
+				           cap = reinterpret_cast<std::uintptr_t>(list.cap);
+				if (begin < 0x10000 || (begin & 7) || end <= begin || cap < end || (end - begin) % 8 || (cap - begin) % 8 || (cap - begin) / 8 > 512) continue;
+				if ((end - begin) / 8 < 5) continue;
+				void *own = nullptr, *set = nullptr, *calendar = nullptr;
+				bool  apps = true;
+				for (auto e = begin; e < end && apps; e += 8) {
+					const auto app = ReadPtr(e);
+					apps = app && inside(ReadPtr(app));
+					if (!apps) break;
+					const auto id = IdOf(app);
+					if (id == kAppId) own = reinterpret_cast<void*>(app);
+					else if (id == "settings") set = reinterpret_cast<void*>(app);
+					else if (id == "calendar") calendar = reinterpret_cast<void*>(app);
+				}
+				if (!apps || !own || !set) continue;
+				g_apps = reinterpret_cast<Tile::List*>(at);
+				g_ownApp = own;
+				g_standIn = calendar;
+				settings = set;
+			}
+		}
+		if (!g_apps) {
+			REX::WARN("tile: the phone's list of apps was not found, the tile stays");
+			return;
+		}
+		// the app's functions: 0 destructor, 1 opened, 2 closed
+		auto** vtbl = *reinterpret_cast<void***>(settings);
+		if (!inside(ReadPtr(reinterpret_cast<std::uintptr_t>(&vtbl[1]))) || !inside(ReadPtr(reinterpret_cast<std::uintptr_t>(&vtbl[2])))) {
+			REX::WARN("tile: the phone's Settings look different, the tile stays");
+			g_apps = nullptr;
+			return;
+		}
+		void* old = nullptr;
+		g_settingsOpenOrig = reinterpret_cast<AppCall_t>(vtbl[1]);
+		g_settingsCloseOrig = reinterpret_cast<AppCall_t>(vtbl[2]);
+		if (!PatchSlot(&vtbl[1], reinterpret_cast<void*>(&SettingsOpen_Hook), old) || !PatchSlot(&vtbl[2], reinterpret_cast<void*>(&SettingsClose_Hook), old)) {
+			REX::WARN("tile: the phone's Settings could not be followed, the tile stays");
+			return;
+		}
+		Tile::Take(*g_apps, g_ownApp, g_place);
+		REX::INFO("tile: hidden, {} apps stay on the home screen", g_apps->end - g_apps->begin);
+	}
+
 	// ---- every frame ----
 
 	void Tick()
 	{
+		TileTick();
 		if (g_worldGone) return;
 		const auto now = Clock::now();
 
@@ -1311,13 +1432,15 @@ namespace
 
 			StarPhoneAppDesc d{};
 			d.size = sizeof(d);
-			d.id = "the-commander-j.seat";
+			d.id = kAppId;
 			d.name_zh = d.name_en = "Sitzhaltung";
 			d.icon = 0xE7C2;  // Move (Segoe Fluent Icons)
 			d.drain = 0.05f;
 			d.on_event = OnEvent;
+			d.flags = STARPHONE_APP_HAS_SETTINGS;
 			g_app = g_phone->RegisterApp(&d);
 			if (g_app < 0) REX::ERROR("the phone did not add the app");
+			else HideTile(reinterpret_cast<std::uintptr_t>(phone));
 			ShowPage();
 		} else if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad && g_phone) {
 			if (auto* src = RE::SaveLoadEvent::GetEventSource()) src->RegisterSink(&g_saveLoadSink);
