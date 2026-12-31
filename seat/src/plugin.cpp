@@ -1985,7 +1985,7 @@ namespace
 			REX::WARN("tile: the phone's Settings could not be followed, the tile stays");
 			return;
 		}
-		Tile::Take(*g_apps, g_ownApp, g_place);
+		Tile::Take(*g_apps, g_ownApp, g_tilePlace);
 		REX::INFO("tile: hidden, {} apps stay on the home screen", g_apps->end - g_apps->begin);
 	}
 
