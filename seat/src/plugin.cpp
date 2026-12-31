@@ -1536,7 +1536,10 @@ namespace
 	// The game's code of the handler, for the log: what it wants to see before it switches free look on is not known.
 	void LogCode(const char* a_what, std::uintptr_t a_at, std::uintptr_t a_size)
 	{
-		if (!InGameImage(a_at)) return REX::INFO("code: {} is another plugin's", a_what);
+		if (!InGameImage(a_at)) {
+			REX::INFO("code: {} is another plugin's", a_what);
+			return;
+		}
 		static const auto base = reinterpret_cast<std::uintptr_t>(REX::W32::GetModuleHandleW(nullptr));
 		for (std::uintptr_t i = 0; i < a_size; i += 32) {
 			std::string s;
