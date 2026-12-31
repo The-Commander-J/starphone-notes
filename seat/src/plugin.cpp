@@ -1884,7 +1884,7 @@ namespace
 	Tile::List*      g_apps = nullptr;      // the phone's own
 	void*            g_ownApp = nullptr;
 	void*            g_standIn = nullptr;   // Calendar: neither settings nor a card, so nobody misses it in Settings
-	Tile::Place      g_place;
+	Tile::Place      g_tilePlace;
 	std::atomic_bool g_settingsOpen{ false };
 
 	// an app of the phone: vtable, then its id
@@ -1908,7 +1908,7 @@ namespace
 	{
 		const auto r = g_settingsOpenOrig(a_1, a_2, a_3, a_4);
 		g_settingsOpen = true;
-		if (!Tile::Put(*g_apps, g_ownApp, g_standIn, g_place)) REX::WARN("tile: no room in the phone's list, the settings cannot be opened");
+		if (!Tile::Put(*g_apps, g_ownApp, g_standIn, g_tilePlace)) REX::WARN("tile: no room in the phone's list, the settings cannot be opened");
 		return r;
 	}
 
@@ -1927,7 +1927,7 @@ namespace
 		StarPhoneState st{};
 		st.size = sizeof(st);
 		if (g_phone->GetState(&st) == 0 && st.shown_app == g_app) return;  // its closing asks again
-		Tile::Take(*g_apps, g_ownApp, g_place);
+		Tile::Take(*g_apps, g_ownApp, g_tilePlace);
 	}
 
 	// right after the app was registered, before the phone draws anything
