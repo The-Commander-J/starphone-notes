@@ -952,8 +952,8 @@ namespace
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
 	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
-	int             g_shipSteps[kLineCount]{};  // the pilot's seat has its own
-	constexpr int   kShipDefaults[kLineCount]{};
+	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0 };  // the same, in the cockpit
+	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0 };     // the pilot's seat has its own
 	bool            g_inShip = false;  // which of the two is in use and on the page
 
 	int*       Steps() { return g_inShip ? g_shipSteps : g_seatSteps; }
@@ -1472,6 +1472,8 @@ namespace
 	std::atomic<void*>  g_lookHandler{ nullptr };
 	std::atomic<float>  g_ownYaw{ 0 }, g_ownPitch{ 0 };  // what the mouse and the stick gave
 	std::atomic<float>  g_given{ 0 };                    // and how much that was in all
+	std::atomic_bool    g_stickLook{ false };            // the right stick has turned the view and was not let go yet
+	std::atomic<std::int64_t> g_stickAt{ 0 };            // when it last did
 	std::atomic_bool    g_ownLook{ false };              // the view does not turn by itself: we turn it
 
 	bool IsLook(const std::uint8_t* a_event)
@@ -1551,7 +1553,12 @@ namespace
 			const auto  give = [](float a_v) { return std::isfinite(a_v) && std::abs(a_v) > 0.12F ? a_v * std::abs(a_v) * 0.03F : 0.0F; };
 			g_ownYaw = g_ownYaw + give(by[0]);
 			g_ownPitch = g_ownPitch - give(by[1]);
-			g_given = g_given + std::abs(give(by[0])) + std::abs(give(by[1]));
+			const float much = std::abs(give(by[0])) + std::abs(give(by[1]));
+			g_given = g_given + much;
+			if (much > 0.0F) {
+				g_stickAt = Clock::now().time_since_epoch().count();
+				g_stickLook = true;
+			}
 		}
 		g_ownYaw = std::clamp(g_ownYaw.load(), -0.70F, 0.70F);
 		g_ownPitch = std::clamp(g_ownPitch.load(), -0.35F, 0.35F);
@@ -1591,11 +1598,25 @@ namespace
 	}
 
 	// Before the first-person view works out its frame: free look on while the phone is held in the cockpit.
+	// The phone takes the mouse's motion back with the middle button (its own rule, whatever the game has on that button).
+	bool MiddlePressed()
+	{
+		using fn_t = short (*)(int);
+		static const auto user = REX::W32::GetModuleHandleW(L"user32.dll");
+		static const auto get = user ? reinterpret_cast<fn_t>(REX::W32::GetProcAddress(user, "GetAsyncKeyState")) : nullptr;
+		static bool       was = false;
+		if (!get) return false;
+		const auto now = get(0x04);
+		const bool down = (now & 0x8000) != 0, tapped = (now & 1) != 0;
+		return !std::exchange(was, down) && (down || tapped);
+	}
+
 	void DriveLook(void* a_state)
 	{
-		static bool              on = false, odd = false, turns = false;
+		static bool              on = false, odd = false, turns = false, home = false;
 		static Clock::time_point since{};
-		static float             yaw0 = 0, pitch0 = 0;
+		static float             yaw0 = 0, pitch0 = 0, givenAt = 0;
+		static Clock::time_point last{};
 		const auto               at = reinterpret_cast<std::uintptr_t>(a_state);
 		auto*                    cam = RE::PlayerCamera::GetSingleton();
 		if (g_worldGone || !cam || ReadPtr(reinterpret_cast<std::uintptr_t>(cam) + 0x188) != at) return;
@@ -1626,6 +1647,10 @@ namespace
 			since = now;
 			yaw0 = yaw, pitch0 = pitch;
 			turns = false;
+			home = std::abs(yaw) + std::abs(pitch) > 0.01F;  // taken out while looking aside: back to the phone
+			givenAt = 0.0F;
+			g_stickLook = false;
+			MiddlePressed();
 			g_ownYaw = 0.0F, g_ownPitch = 0.0F, g_given = 0.0F;
 			REX::INFO("look: free look on, was back {} share {:.2f} yaw {:.2f} pitch {:.2f}", back, share, yaw, pitch);
 		}
@@ -1641,9 +1666,28 @@ namespace
 			g_ownLook = true;
 			g_ownYaw = 0.0F, g_ownPitch = 0.0F;
 		}
+		// Back to the phone: when the mouse goes back to its cursor, and when the right stick is let go. Looking on stops it.
+		const float dt = std::min(0.1F, std::chrono::duration<float>(now - last).count());
+		last = now;
+		const auto  sinceStick = Clock::duration(now.time_since_epoch().count() - g_stickAt.load());
+		const bool  released = g_stickLook && sinceStick > 400ms;
+		if (released) g_stickLook = false;
+		if (MiddlePressed() || released) {
+			home = true;
+			givenAt = g_given;
+			REX::INFO("look: back to the phone from yaw {:.2f} pitch {:.2f}, {}", yaw, pitch, released ? "stick" : "middle button");
+		}
+		if (home && g_given - givenAt > 0.03F) home = false;
 		if (g_ownLook) {
 			yaw = g_ownYaw;
 			pitch = g_ownPitch;
+		}
+		if (home) {
+			const float keep = std::exp(-dt / 0.12F);
+			yaw *= keep;
+			pitch *= keep;
+			if (std::abs(yaw) + std::abs(pitch) < 0.002F) yaw = 0.0F, pitch = 0.0F, home = false;
+			g_ownYaw = yaw, g_ownPitch = pitch;
 		}
 	}
 
@@ -1752,6 +1796,33 @@ namespace
 		else REX::INFO("cockpit: input hooked{}", InGameImage(now) ? "" : ", on top of another plugin");
 	}
 
+	// Is there an arm that could hold the phone? What hangs on the player's two bodies, what of it is hidden (bit 0), and
+	// where their left hands are, seen from the eyes at rest.
+	void LogBodies(RE::NiAVObject* a_first, RE::NiAVObject* a_body)
+	{
+		static Clock::time_point next{};
+		Node                     view{};
+		if (!g_byUs || Clock::now() < next || !ViewNow(view)) return;
+		next = Clock::now() + 20s;
+		view = RestOf(view);
+		for (auto* top : { a_first, a_body }) {
+			if (!top) continue;
+			std::uint16_t count = 0;
+			auto* const*  kids = Children(top, count);
+			std::string   names;
+			for (std::uint16_t i = 0; kids && i < count && i < 40; ++i) {
+				if (kids[i]) names += std::format(" {}{}", NameOf(kids[i]), kids[i]->flags & 1 ? "(hidden)" : "");
+			}
+			REX::INFO("bodies: {} {} with {}:{}", top == a_first ? "1st person" : "3rd person", top->flags & 1 ? "hidden" : "shown", count, names);
+			for (const char* bone : { "L_Clavicle", "L_Arm", "L_Biceps", "L_Forearm", "L_Wrist", "R_Wrist", "C_Head" }) {
+				auto* n = FindByName(top, bone);
+				if (!n) continue;
+				const Node seen = Pose::LocalOf(view, AsNode(n->world));
+				REX::INFO("bodies:   {} right/up/away {:.3f} {:.3f} {:.3f} scale {:.3f}{}", bone, seen.trans[0], seen.trans[2], seen.trans[1], n->world.scale, n->flags & 1 ? " hidden" : "");
+			}
+		}
+	}
+
 	// what there is to see of the player in the cockpit
 	void LogCockpit()
 	{
@@ -1764,6 +1835,7 @@ namespace
 			return std::format("'{}' flags {:X} at {:.2f} {:.2f} {:.2f} scale {:.2f}, top '{}'", NameOf(a_obj), a_obj->flags, w.trans[0], w.trans[1], w.trans[2], w.scale, NameOf(TopOf(a_obj)));
 		};
 		REX::INFO("cockpit: 1st person {} | body {} | phone {} | camera {}", text(first.get()), text(body.get()), text(model.get()), text(CameraRoot()));
+		LogBodies(first.get(), body.get());
 	}
 
 	void InstallAction()
