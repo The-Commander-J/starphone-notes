@@ -146,6 +146,17 @@ namespace Pose
 		return out;
 	}
 
+	// a view (right, ahead, up) before it was turned to the right by a_yaw and then down by a_pitch
+	inline Node WithoutLook(const Node& a_view, float a_yaw, float a_pitch)
+	{
+		const float cy = std::cos(a_yaw), sy = std::sin(a_yaw), cp = std::cos(a_pitch), sp = std::sin(a_pitch);
+		const Vec   right{ cy, -sy, 0 }, ahead{ sy * cp, cy * cp, -sp };
+		const Mat   look{ right, ahead, Cross(right, ahead) };
+		Node        out = a_view;
+		SetRot(out, Mul(Transpose(look), RotOf(a_view)));
+		return out;
+	}
+
 	inline Node Blend(const Node& a, const Node& b, float a_weight)
 	{
 		if (a_weight >= 1.0F) return b;

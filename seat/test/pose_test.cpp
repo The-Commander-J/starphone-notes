@@ -233,6 +233,19 @@ int main()
 		for (int i = 0; i < 3; ++i) CHECK(view.rot[0][i] == camera.rot[2][i] && view.rot[1][i] == camera.rot[0][i] && view.rot[2][i] == camera.rot[1][i]);
 		CHECK(TransOf(view) == TransOf(camera));
 	}
+	{  // looking around, taken back: the two pictures are from the log of 0.6.12, yaw and pitch and where ahead was
+		Node flat{};
+		SetRot(flat, kIdentity);
+		flat.scale = 1;
+		for (const auto& [yaw, pitch, x, y, z] : { std::array{ -0.60F, 0.09F, -0.57F, 0.81F, -0.09F }, std::array{ -0.60F, -0.21F, -0.56F, 0.80F, 0.21F } }) {
+			// undoing it on a view at rest gives the turn's inverse, so its transpose is the view that was drawn
+			Node view = flat;
+			SetRot(view, Transpose(RotOf(WithoutLook(flat, yaw, pitch))));
+			CHECK(std::fabs(view.rot[1][0] - x) < 0.02F && std::fabs(view.rot[1][1] - y) < 0.02F && std::fabs(view.rot[1][2] - z) < 0.02F);
+			CHECK(std::fabs(view.rot[0][2]) < 1e-6F && view.rot[2][2] > 0.9F);
+			CHECK(Difference(WithoutLook(view, yaw, pitch), flat) < 1e-5F);
+		}
+	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");
 		Hold              h;

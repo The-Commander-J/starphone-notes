@@ -986,12 +986,14 @@ namespace
 	std::string PageJson()
 	{
 		std::string p = R"({"id":"seat","title":"Sitzhaltung","blocks":[)";
-		p += std::string(R"({"kv":["Arm",")") + (!g_loaded ? "Einstellungen werden gelesen" : !g_contact ? "nicht erfasst" : g_active ? "angepasst" : "unverändert") + R"("]},)";
-		p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
-		p += std::string(R"j({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)j") + (g_hideRight ? "0" : "1") + "},";
-		p += R"j({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)j" +
-		     std::to_string(int(g_mode)) + "},";
-		int changed = (g_mode != Mode::kAuto) + !g_hideRight;
+		if (!g_inShip) {
+			p += std::string(R"({"kv":["Arm",")") + (!g_loaded ? "Einstellungen werden gelesen" : !g_contact ? "nicht erfasst" : g_active ? "angepasst" : "unverändert") + R"("]},)";
+			p += R"({"kv":["Blick",")" + EyesText() + R"("]},)";
+			p += std::string(R"j({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Rechter Arm","to":"right:{i}","tabs":true,"selected":)j") + (g_hideRight ? "0" : "1") + "},";
+			p += R"j({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)j" +
+			     std::to_string(int(g_mode)) + "},";
+		}
+		int changed = g_inShip ? 0 : (g_mode != Mode::kAuto) + !g_hideRight;
 		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
 			if (g_inShip && i == kEyes) continue;  // the pilot's eyes stay where they are
@@ -1004,7 +1006,8 @@ namespace
 		}
 		p += R"({"link":"Auf Standard zurücksetzen","to":"reset","sub":")" +
 		     (!changed ? std::string("Alles steht auf Standard") : changed == 1 ? std::string("Eine Einstellung weicht ab") : std::to_string(changed) + " Einstellungen weichen ab") + R"("},)";
-		p += R"({"note":"Automatisch hält den Blick auf Sitzhöhe und senkt das StarPhone mit."}]})";
+		p += g_inShip ? R"({"note":"Gilt nur im Pilotensitz. Jede Änderung ist sofort zu sehen und wird behalten."}]})" :
+		                R"({"note":"Automatisch hält den Blick auf Sitzhöhe und senkt das StarPhone mit."}]})";
 		return p;
 	}
 
@@ -1026,12 +1029,14 @@ namespace
 		Pose::Save(out, Pose::Hold{});  // no longer used; kept so that settings of 0.5.0 stay readable
 		out << "mode " << int(g_mode) << "\nsteps";
 		for (int v : g_seatSteps) out << ' ' << v;
-		out << "\nright " << int(g_hideRight.load()) << "\nship";
+		out << "\nright " << int(g_hideRight.load()) << "\ncockpit";
 		for (int v : g_shipSteps) out << ' ' << v;
 		out << '\n';
 		std::string steps;
 		for (int v : g_seatSteps) steps += " " + std::to_string(v);
-		if (g_phone->StoreSet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, out.str().c_str()) == 0) REX::INFO("pose: saved, steps{}", steps);
+		std::string cockpit;
+		for (int v : g_shipSteps) cockpit += " " + std::to_string(v);
+		if (g_phone->StoreSet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, out.str().c_str()) == 0) REX::INFO("pose: saved, steps{}, cockpit{}", steps, cockpit);
 		else REX::ERROR("pose: the phone did not save it");
 	}
 
@@ -1052,7 +1057,7 @@ namespace
 				steps[i] = std::clamp(steps[i], -kLines[i].down, kLines[i].up);
 			}
 			if (!(in >> tag >> hide) || tag != "right") hide = 1;  // not there before 0.5.2
-			bool cockpit = bool(in >> tag) && tag == "ship";      // not there before 0.6.0
+			bool cockpit = bool(in >> tag) && tag == "cockpit";   // "ship" up to 0.6.12, from another place
 			for (int i = 0; cockpit && i < kLineCount; ++i) cockpit = bool(in >> ship[i]);
 			for (int i = 0; i < kLineCount; ++i) ship[i] = cockpit ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
 			if (good) {
@@ -1120,8 +1125,10 @@ namespace
 				REX::INFO("app: mode {}", int(g_mode));
 			} else if (target == "reset") {
 				std::copy_n(Defaults(), kLineCount, Steps());
-				g_mode = Mode::kAuto;
-				g_hideRight = true;
+				if (!g_inShip) {  // the pilot's page does not show these
+					g_mode = Mode::kAuto;
+					g_hideRight = true;
+				}
 				TakeSteps();
 				g_saveAt = Clock::now() + 1s;
 			}
@@ -1202,15 +1209,18 @@ namespace
 	// requester, NiNode vtable slots 84 (attach) and 87 (detach), NiAVObject slot 73 (update).
 
 	constexpr std::uint32_t kOpenAction = 0x0001901F, kCloseAction = 0x000222CD, kLenderItem = 0x0000000A;  // the digipick
-	constexpr const char*   kHoldKey = "hold1";
 
 	using Perform_t = bool (*)(void*);
 	Perform_t                     g_performOrig = nullptr;
 	std::atomic_bool              g_byUs{ false };  // the phone was taken out by our own means
 	std::mutex                    g_heldLock;
 	RE::NiPointer<RE::NiAVObject> g_held;  // the model we show
-	Node                          g_hold{};  // the phone as seen from the eyes while a hand holds it
-	bool                          g_haveHold = false;
+	// How the phone is held in the cockpit, as seen from the eyes at rest (right, ahead, up). It is how a hand holds it,
+	// turned until the screen faces the eyes squarely: by 22 and 5 degrees, measured on the screen's lines in the player's
+	// picture of 0.6.2. The model's origin is at the grip, so its middle has a place of its own.
+	constexpr Pose::Mat           kHoldTurn{ { { -0.14861F, 0.60523F, 0.78205F }, { -0.15768F, 0.76621F, -0.62294F }, { -0.97624F, -0.21590F, -0.01843F } } };
+	constexpr Vec                 kHoldMiddle{ 0.036F, -0.064F, -0.122F };  // the middle, in the model
+	constexpr Vec                 kHoldAt{ 0.0F, 0.22F, -0.015F };          // where the middle is held
 
 	void AttachTo(RE::NiAVObject* a_parent, RE::NiAVObject* a_child)
 	{
@@ -1264,33 +1274,6 @@ namespace
 		return model;
 	}
 
-	std::string HoldText()
-	{
-		std::string s;
-		for (const auto& row : g_hold.rot) s += std::format("{:.5f} {:.5f} {:.5f} ", row[0], row[1], row[2]);
-		return s + std::format("{:.5f} {:.5f} {:.5f}", g_hold.trans[0], g_hold.trans[1], g_hold.trans[2]);
-	}
-
-	void SetHold(const Node& a_hold, const char* a_from)
-	{
-		g_hold = a_hold;
-		g_hold.scale = 1.0F;
-		Pose::SetRot(g_hold, Pose::Orthonormal(Pose::RotOf(g_hold)));
-		g_haveHold = true;
-		REX::INFO("cockpit: the hand holds the phone at {} ({})", HoldText(), a_from);
-	}
-
-	void ReadHold()
-	{
-		char text[1024]{};
-		Node n{};
-		if (g_haveHold || g_phone->StoreGet(g_app, STARPHONE_STORE_GLOBAL, kHoldKey, text, sizeof(text)) < 0) return;
-		std::istringstream in(text);
-		in.imbue(std::locale::classic());
-		for (auto& row : n.rot) in >> row[0] >> row[1] >> row[2];
-		if (in >> n.trans[0] >> n.trans[1] >> n.trans[2]) SetHold(n, "kept");
-	}
-
 	// take-off, landing, docking and grav jump: no phone then (one that is out already stays)
 	std::atomic<const char*> g_busy{ nullptr };
 	std::atomic<std::int64_t> g_busySince{ 0 };
@@ -1330,19 +1313,8 @@ namespace
 			REX::INFO("cockpit: not now, {}", busy);
 			return false;
 		}
-		ReadHold();
-		Node hold = g_hold;
-		if (!g_haveHold) {
-			// never seen in a hand so far: about where the hand would be, facing any way
-			REX::WARN("cockpit: how the hand holds the phone is not known yet, holding it by guess");
-			hold = {};
-			for (int i = 0; i < 3; ++i) hold.rot[i][i] = 1.0F;
-			hold.scale = 1.0F;
-			hold.trans[0] = -0.05F, hold.trans[1] = 0.35F, hold.trans[2] = -0.05F;
-		}
 		LogCockpit();
 		std::lock_guard lk(g_heldLock);
-		g_hold = hold;
 		if (!g_held) g_held = MakeModel();
 		g_byUs = bool(g_held);
 		return g_byUs;
@@ -1356,33 +1328,7 @@ namespace
 		g_byUs = false;
 	}
 
-	// Where the phone is as seen from the eyes while a hand holds it. The player has two skeletons with the same bones, and
-	// the phone may hang on the one that is not drawn: its place on its own wrist, carried over to the wrist that is drawn.
-	bool SeenInHand(const Node& a_drawn, Node& a_seen)
-	{
-		const RE::NiPointer<RE::NiAVObject> roots[] = { FirstPerson3D(), Root(), Body3D() };
-		auto*                               hand = FindByName(roots[0].get(), "L_Wrist");
-		auto                                kept = PhoneModel();
-		RE::NiAVObject*                     phone = kept.get();
-		for (const auto& root : roots) {
-			if (!phone) phone = FindByName(root.get(), kRootName);
-		}
-		RE::NiAVObject* wrist = phone;
-		while (wrist && std::strcmp(NameOf(wrist), "L_Wrist") != 0) wrist = wrist->parent;
-		if (!hand || !wrist) {
-			REX::WARN("cockpit: phone {}, its wrist {}, the drawn wrist {}", phone ? "found" : "not found", wrist ? "found" : "not found", hand ? "found" : "not found");
-			return false;
-		}
-		const Node on = Pose::LocalOf(AsNode(wrist->world), AsNode(phone->world));
-		Node       world{};
-		Pose::ComposeWorld(AsNode(hand->world), on, world);
-		a_seen = Pose::LocalOf(a_drawn, world);
-		const Vec at = Pose::TransOf(a_seen), rel = Pose::TransOf(on);
-		REX::INFO("cockpit: phone on the {} wrist at {:.3f} {:.3f} {:.3f}, right/up/away of the eyes {:.3f} {:.3f} {:.3f}", wrist == hand ? "drawn" : "other", rel[0], rel[1],
-			rel[2], at[0], at[2], at[1]);
-		return at[1] > 0.05F && at[2] > -0.6F && Pose::Dot(at, at) < 0.6F && Pose::Dot(rel, rel) < 0.16F;
-	}
-
+	constexpr std::uintptr_t kFreeYaw = 0xB8, kFreePitch = 0xBC, kFreeShare = 0xD0, kFreeBack = 0xDC;
 	std::atomic_bool     g_looking{ false };    // the game's own free look is on
 	std::atomic_uint32_t g_mouseMoves{ 0 }, g_stickMoves{ 0 }, g_kept{ 0 };  // for the log
 	std::atomic<float> g_shown{ 0 };  // 0 .. 1, eased
@@ -1402,6 +1348,18 @@ namespace
 		return true;
 	}
 
+	// The view at rest: what is drawn, without the player's looking around. The phone is held before that one, so one can
+	// look past it.
+	Node RestOf(const Node& a_view)
+	{
+		auto*      cam = RE::PlayerCamera::GetSingleton();
+		const auto at = cam ? ReadPtr(reinterpret_cast<std::uintptr_t>(cam) + 0x188) : 0;
+		if (!at) return a_view;
+		const float share = ReadAt<float>(at + kFreeShare), yaw = ReadAt<float>(at + kFreeYaw), pitch = ReadAt<float>(at + kFreePitch);
+		if (!(share > 0.0F && share <= 1.0F && std::abs(yaw) < 7.0F && std::abs(pitch) < 7.0F)) return a_view;
+		return Pose::WithoutLook(a_view, yaw * share, pitch * share);
+	}
+
 	// Puts the model in front of the eyes. The view moves with every turn of the ship, so this has to happen after the
 	// camera's update of the same frame; from the task it was a frame late and swam about (0.6.2).
 	// It hangs on the player's body, not next to it: next to it, it drifted off whenever the ship turned, although it was
@@ -1415,43 +1373,31 @@ namespace
 		if (!g_held || !g_held->parent || !ViewNow(drawn)) return;
 		const float shown = g_shown;
 		// the player's settings, then a rise from below
-		Node        at = g_hold;
+		Node        at{};
 		const auto* s = g_shipSteps;
 		const float turn = kTurnStep * std::numbers::pi_v<float> / 180.0F;
-		Pose::Mat   m = Pose::RotOf(at);
+		Pose::Mat   m = kHoldTurn;
 		m = Pose::Mul(m, Pose::TurnWorld({ 1, 0, 0 }, s[3] * turn));
 		m = Pose::Mul(m, Pose::TurnWorld({ 0, 0, 1 }, s[4] * turn));
 		m = Pose::Mul(m, Pose::TurnWorld({ 0, 1, 0 }, s[5] * turn));
 		Pose::SetRot(at, Pose::Orthonormal(m));
-		at.trans[0] += s[1] * kMoveStep;
-		at.trans[1] += s[2] * kMoveStep;
-		at.trans[2] += s[0] * kMoveStep - 0.5F * (1.0F - shown);
+		at.scale = 1.0F;
+		const Vec middle = Pose::Mul(Pose::Transpose(Pose::RotOf(at)), kHoldMiddle);  // it turns about its middle
+		at.trans[0] = kHoldAt[0] - middle[0] + s[1] * kMoveStep;
+		at.trans[1] = std::max(kHoldAt[1] + s[2] * kMoveStep, 0.10F) - middle[1];
+		at.trans[2] = kHoldAt[2] - middle[2] + s[0] * kMoveStep - 0.5F * (1.0F - shown);
 		Node world{};
-		Pose::ComposeWorld(drawn, at, world);
+		Pose::ComposeWorld(RestOf(drawn), at, world);
 		AsNode(g_held->local) = Pose::LocalOf(AsNode(static_cast<RE::NiAVObject*>(g_held->parent)->world), world);
 		UpdateWorlds(g_held.get());
 		g_placedEye = Pose::TransOf(drawn);
 	}
 
-	void HoldTick(float a_dt, bool a_out)
+	void HoldTick(float a_dt)
 	{
-		static float shown = 0, still = 0, next = 0;
+		static float shown = 0, next = 0;
 		Node         own, drawn;
 		const bool   first = g_now.camera == int(RE::CameraState::kFirstPerson) && EyesNow(own, drawn);
-
-		// while a hand holds it: where is it, once it is up?
-		static int tries = 0;
-		still = a_out && !g_byUs && first ? still + a_dt : 0.0F;
-		if (still <= 0.0F) tries = 0;
-		if (still > 1.5F + 0.5F * tries && tries < 8) {
-			++tries;
-			Node seen{};
-			if (SeenInHand(drawn, seen)) {
-				tries = 8;
-				SetHold(seen, "seen");
-				if (g_phone->StoreSet(g_app, STARPHONE_STORE_GLOBAL, kHoldKey, HoldText().c_str()) != 0) REX::WARN("cockpit: the phone did not keep that");
-			}
-		}
 
 		std::unique_lock lk(g_heldLock);
 		if (!g_held) {
@@ -1488,7 +1434,12 @@ namespace
 				ViewNow(view);
 				const auto was = Pose::ViewNode(AsNode(DrawnCamera()->world));
 				const auto row = [](const Node& a_n) { return std::format("{:.2f} {:.2f} {:.2f}", a_n.rot[1][0], a_n.rot[1][1], a_n.rot[1][2]); };
-				REX::INFO("cockpit: ahead is {} by the root, {} by the camera, {} in the last picture", row(AsNode(root->world)), row(view), row(was));
+				const auto& bound = g_held->worldBound;
+				const auto  model = AsNode(g_held->world);
+				const Vec   mid = Pose::Mul(Pose::RotOf(model), Pose::Sub({ bound.center.x, bound.center.y, bound.center.z }, Pose::TransOf(model)));
+				REX::INFO("cockpit: ahead is {} by the root, {} by the camera, {} in the last picture, {} at rest, {} for the body", row(AsNode(root->world)),
+					row(view), row(was), row(RestOf(view)), row(AsNode(body->world)));
+				REX::INFO("cockpit: the model's middle is {:.3f} {:.3f} {:.3f}, radius {:.3f}", mid[0], mid[1], mid[2], bound.radius);
 			}
 			REX::INFO("cockpit: phone held, eyes off by {:.4f} at most, looking around {}, input {} {} {}", g_lag.exchange(0), g_looking.load(),
 				g_mouseMoves.exchange(0), g_stickMoves.exchange(0), g_kept.exchange(0));
@@ -1514,7 +1465,6 @@ namespace
 	// +0xB8 how far to the right and +0xBC down (it stops at 0.70 and 0.35 there), +0xD0 is 1 while the player's own is on,
 	// +0xDC is 0 while free look is on and 1 while the view goes back. Whatever key it is on, the player's own ends up there. The mark that the
 	// key sets in PlayerControls (0.6.6 to 0.6.8) is not enough while the phone is out.
-	constexpr std::uintptr_t kFreeYaw = 0xB8, kFreePitch = 0xBC, kFreeShare = 0xD0, kFreeBack = 0xDC;
 	// PlayerControls: where the mouse has put the ship's steering, +0x14 to +0x20
 	constexpr std::uintptr_t kSteer = 0x14;
 
@@ -1998,7 +1948,7 @@ namespace
 			}
 		}
 		const bool held = g_byUs;  // no arm then
-		HoldTick(dt, out);
+		HoldTick(dt);
 		LookTick(dt);
 		LogLook();
 		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));

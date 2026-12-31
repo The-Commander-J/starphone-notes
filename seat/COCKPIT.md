@@ -11,12 +11,13 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.12
+## Stand 0.6.13
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
-die Augen: an die Figur selbst (daneben schwimmt es beim Drehen des Schiffs weg, Messflug 0.6.11), an der Stelle, an der die Hand es zuletzt gehalten hat (wird beim normalen
-Herausholen gemerkt). Bei Start, Landung, Andocken und Gravsprung (2) lässt es sich nicht herausholen; das
+die Augen: an die Figur selbst (daneben schwimmt es beim Drehen des Schiffs weg, Messflug 0.6.11), gerade und mittig vor
+den Blick in Ruhestellung. Der freie Blick wird herausgerechnet, man kann also am StarPhone vorbeisehen. Lage und Winkel stellt man in der App
+„Sitzhaltung“ ein, solange es im Pilotensitz draußen ist (Regel 7). Bei Start, Landung, Andocken und Gravsprung (2) lässt es sich nicht herausholen; das
 meldet Starfield selbst (`Spaceship::TakeOffEvent` und Verwandte). Es fehlen noch der Kampf (8) und der Wechsel aus der Außenansicht (5).
 
 Das StarPhone wird nach dem Kamerazug desselben Bildes gesetzt, sonst schwimmt es beim Wenden. Solange es draußen ist, schaltet das Mod Starfields eigenen freien
