@@ -27,6 +27,7 @@
 #include <numbers>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -245,7 +246,7 @@ namespace
 	using Update3D_t = void (*)(void*, float, void*, void*, char, char, std::uint8_t);
 	Update3D_t                    g_update3DOrig = nullptr;
 	void                          LowerCamera();
-	void                          PlaceHeld(int a_from);  // 0 the 1st-person update, 1 the view, 2 the task
+	void                          PlaceHeld();
 	std::mutex                    g_rootLock;
 	RE::NiPointer<RE::NiAVObject> g_root;
 	std::atomic_uint32_t          g_rootUpdates{ 0 };
@@ -304,7 +305,7 @@ namespace
 		if (root) {
 			++g_rootUpdates;
 			LowerCamera();
-			PlaceHeld(0);
+			PlaceHeld();
 		}
 	}
 
@@ -381,7 +382,7 @@ namespace
 		DriveLook(a_1);
 		const auto r = g_stateOrig(a_1, a_2, a_3, a_4);
 		LowerCamera();
-		PlaceHeld(1);
+		PlaceHeld();
 		return r;
 	}
 
@@ -1290,6 +1291,23 @@ namespace
 		if (in >> n.trans[0] >> n.trans[1] >> n.trans[2]) SetHold(n, "kept");
 	}
 
+	// take-off, landing, docking and grav jump: no phone then (one that is out already stays)
+	std::atomic<const char*> g_busy{ nullptr };
+	std::atomic<std::int64_t> g_busySince{ 0 };
+
+	void SetBusy(const char* a_what, bool a_on)
+	{
+		g_busySince = Clock::now().time_since_epoch().count();
+		g_busy = a_on ? a_what : nullptr;
+	}
+
+	const char* Busy()
+	{
+		// an end that never comes must not lock it for good
+		const auto since = Clock::duration(Clock::now().time_since_epoch().count() - g_busySince.load());
+		return since < 60s ? g_busy.load() : nullptr;
+	}
+
 	bool Perform_Hook(void* a_data)
 	{
 		const auto data = reinterpret_cast<std::uintptr_t>(a_data);
@@ -1308,6 +1326,10 @@ namespace
 		const bool ok = g_performOrig(a_data);
 		REX::INFO("action: {} -> {} (cockpit {})", open ? "open" : "close", ok, now.Cockpit());
 		if (ok || !open || !now.Cockpit() || g_worldGone) return ok;
+		if (const char* busy = Busy()) {
+			REX::INFO("cockpit: not now, {}", busy);
+			return false;
+		}
 		ReadHold();
 		Node hold = g_hold;
 		if (!g_haveHold) {
@@ -1382,22 +1404,12 @@ namespace
 
 	// Puts the model in front of the eyes. The view moves with every turn of the ship, so this has to happen after the
 	// camera's update of the same frame; from the task it was a frame late and swam about (0.6.2).
-	//
-	// 0.6.11 measures again: the phone stays put while the ship flies straight and drifts off while it turns, although the
-	// camera is where it was placed by. Six ways to hold it, one after the other, while the player turns the ship.
-	constexpr const char* kPlaces[] = { "view and 1st-person update", "1st-person update only", "task only", "fixed in the cockpit", "below the body", "without an update of its own" };
-	constexpr float       kPlaceTime = 9.0F;
-	std::atomic_int       g_place{ 0 };
-	std::atomic_bool      g_measure{ false };
-	std::atomic_int       g_placeSay{ -1 };
-	std::atomic<float>    g_moved{ 0 }, g_turned{ 0 };  // what others did to it since it was placed, at most
-	Node                  g_placedWorld{};
-
-	void PlaceHeld(int a_from)
+	// It hangs on the player's body, not next to it: next to it, it drifted off whenever the ship turned, although it was
+	// placed by the right camera. The player saw that in the flight of 0.6.11, with six ways to hold it in a row; this one
+	// stood still.
+	void PlaceHeld()
 	{
 		if (g_worldGone) return;
-		const int place = g_place;
-		if ((place == 1 && a_from == 1) || (place == 2 && a_from != 2)) return;
 		std::lock_guard lk(g_heldLock);
 		Node            drawn;
 		if (!g_held || !g_held->parent || !ViewNow(drawn)) return;
@@ -1416,17 +1428,8 @@ namespace
 		at.trans[2] += s[0] * kMoveStep - 0.5F * (1.0F - shown);
 		Node world{};
 		Pose::ComposeWorld(drawn, at, world);
-		const auto& now = AsNode(g_held->world);
-		const Vec   off = Pose::Sub(Pose::TransOf(now), Pose::TransOf(g_placedWorld));
-		g_moved = std::max(g_moved.load(), std::sqrt(Pose::Dot(off, off)));
-		g_turned = std::max(g_turned.load(), 1.0F - Pose::Dot(Pose::RotOf(now)[1], Pose::RotOf(g_placedWorld)[1]));
-		if (place == 3 && shown >= 1.0F) {
-			const Vec by = Pose::Sub(Pose::TransOf(world), Pose::TransOf(g_placedWorld));
-			if (Pose::Dot(by, by) < 0.0025F && Pose::Dot(Pose::RotOf(world)[1], Pose::RotOf(g_placedWorld)[1]) > 0.99F) return;
-		}
 		AsNode(g_held->local) = Pose::LocalOf(AsNode(static_cast<RE::NiAVObject*>(g_held->parent)->world), world);
-		if (place != 5 || a_from == 2) UpdateWorlds(g_held.get());
-		g_placedWorld = world;
+		UpdateWorlds(g_held.get());
 		g_placedEye = Pose::TransOf(drawn);
 	}
 
@@ -1457,7 +1460,7 @@ namespace
 		}
 		shown = std::clamp(shown + (g_byUs && first ? a_dt : -a_dt) / 0.35F, 0.0F, 1.0F);
 		const auto body = Body3D();
-		auto*      scene = !body ? nullptr : g_place == 4 ? body.get() : static_cast<RE::NiAVObject*>(body->parent);
+		auto*      scene = body.get();
 		if (shown <= 0.0F || !first || !scene) {
 			if (g_held->parent) Detach(g_held.get());
 			if (!g_byUs) {
@@ -1476,7 +1479,7 @@ namespace
 			g_lag = std::max(g_lag.load(), std::sqrt(Pose::Dot(off, off)));
 		}
 		lk.unlock();
-		if (fresh || g_place == 2) PlaceHeld(2);
+		if (fresh) PlaceHeld();
 		next -= a_dt;
 		if (fresh || next <= 0.0F) {
 			next = 3.0F;
@@ -1574,7 +1577,7 @@ namespace
 		const bool r = g_shouldOrig[N](a_handler, a_event);
 		if constexpr (N == 0) g_lookHandler = a_handler;
 		if (!r || g_worldGone || !g_now.Cockpit() || g_now.menu) return r;
-		const bool keep = g_byUs && (IsLook(a_event) ? !g_looking && !g_measure : ForPhone(a_event));
+		const bool keep = g_byUs && (IsLook(a_event) ? !g_looking : ForPhone(a_event));
 		LogTaken(N, a_event, keep);
 		return !keep;
 	}
@@ -1584,7 +1587,7 @@ namespace
 	void Look_Hook(void* a_handler, const std::uint8_t* a_event)
 	{
 		g_lookOrig[N](a_handler, a_event);
-		if (!g_byUs || g_measure || g_worldGone || !g_now.Cockpit()) return;
+		if (!g_byUs || g_worldGone || !g_now.Cockpit()) return;
 		const auto data = ReadPtr(reinterpret_cast<std::uintptr_t>(a_handler) + 0x40);
 		if (!data) return;
 		if constexpr (N == 2) {
@@ -1651,7 +1654,7 @@ namespace
 		auto&      yaw = *reinterpret_cast<float*>(at + kFreeYaw);
 		auto&      pitch = *reinterpret_cast<float*>(at + kFreePitch);
 		const auto now = Clock::now();
-		const bool want = g_byUs && g_now.Cockpit() && !g_measure;
+		const bool want = g_byUs && g_now.Cockpit();
 		if (!want) {
 			if (on) {
 				on = false;
@@ -1692,54 +1695,6 @@ namespace
 			yaw = g_ownYaw;
 			pitch = g_ownPitch;
 		}
-	}
-
-	// the six ways to hold the phone, while the player turns the ship
-	void MeasureTick(float a_dt)
-	{
-		static float time = -2.0F, next = 0;
-		static int   at = 0;
-		static bool  done = false;
-		const bool   on = g_byUs && g_now.Cockpit() && !g_now.menu && !done && !g_worldGone;
-		g_measure = on;
-		if (!on) {
-			time = -2.0F;
-			g_place = 0;
-			return;
-		}
-		const bool before = time < 0.0F;
-		time += a_dt;
-		if (time < 0.0F) return;
-		if (before || time > kPlaceTime) {
-			if (!before) ++at;
-			time = 0.0F;
-			if (at >= int(std::size(kPlaces))) {
-				done = true;
-				g_place = 0;
-				g_measure = false;
-				g_phone->Notify(g_app, "Halte-Test", "Fertig.");
-				REX::INFO("place: done");
-				return;
-			}
-			g_place = at;
-			g_moved = 0.0F, g_turned = 0.0F;
-			REX::INFO("place: way {}: {}", at + 1, kPlaces[at]);
-			g_phone->Notify(g_app, "Halte-Test", std::format("Art {} von {}: Schiff drehen.", at + 1, std::size(kPlaces)).c_str());
-		}
-		next -= a_dt;
-		if (next > 0.0F) return;
-		next = 0.5F;
-		auto*      player = RE::PlayerCharacter::GetSingleton();
-		const auto ship = Ref3D(player ? player->GetSpaceship() : nullptr);
-		const auto body = Body3D();
-		const auto text = [](RE::NiAVObject* a_obj) {
-			if (!a_obj) return std::string("none");
-			const auto& n = AsNode(a_obj->world);
-			return std::format("{:.3f} {:.3f} {:.3f} ahead {:.3f} {:.3f} {:.3f}", n.trans[0], n.trans[1], n.trans[2], n.rot[1][0], n.rot[1][1], n.rot[1][2]);
-		};
-		std::string chain;
-		for (RE::NiAVObject* o = body ? static_cast<RE::NiAVObject*>(body->parent) : nullptr; o; o = o->parent) chain += std::format(" < {} {}", NameOf(o), text(o));
-		REX::INFO("place: way {} moved by others {:.4f} {:.5f} | ship {} | camera {} | body {}{}", at + 1, g_moved.exchange(0), g_turned.exchange(0), text(ship.get()), text(DrawnCamera()), text(body.get()), chain);
 	}
 
 	// for the log, once a second while the phone is held in the cockpit and a while after
@@ -2044,7 +1999,6 @@ namespace
 		}
 		const bool held = g_byUs;  // no arm then
 		HoldTick(dt, out);
-		MeasureTick(dt);
 		LookTick(dt);
 		LogLook();
 		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
@@ -2095,6 +2049,7 @@ namespace
 	void OnWorldGone()
 	{
 		g_worldGone = true;
+		g_busy = nullptr;
 		g_armLive = false;
 		g_weight = 0.0F;
 		ForgetArms(true);
@@ -2112,7 +2067,7 @@ namespace
 		g_loaded = false;  // maybe another character next
 	}
 
-	// what the ship is doing, for the log so far
+	// what the ship is doing: the phone cannot be taken out while it is busy with it
 	template <class T>
 	class ShipSink : public RE::BSTEventSink<T>
 	{
@@ -2125,7 +2080,16 @@ namespace
 			auto*       player = g_worldGone ? nullptr : RE::PlayerCharacter::GetSingleton();
 			const auto  own = reinterpret_cast<std::uintptr_t>(player ? player->GetSpaceship() : nullptr);
 			const auto  who = ReadPtr(at);
-			REX::INFO("ship: {} of {} | {:X} {:X} {:X}", name, who && who == own ? "ours" : "another", who, ReadPtr(at + 8), ReadPtr(at + 16));
+			const auto  more = ReadPtr(at + 8);
+			const auto  state = std::uint32_t(more);
+			const bool  ours = own && (who == own || (std::is_same_v<T, RE::Spaceship::DockEvent> && more == own));
+			REX::INFO("ship: {} of {} | {:X} {:X} {:X}", name, ours ? "ours" : "another", who, more, ReadPtr(at + 16));
+			if (!ours) return RE::BSEventNotifyControl::kContinue;
+			// The states are those of the script events (Creation Kit wiki: OnShipTakeOff, OnShipLanding, OnShipGravJump,
+			// OnShipDock); a docking names the other ship only when it starts.
+			if constexpr (std::is_same_v<T, RE::Spaceship::DockEvent>) SetBusy(name, more != 0);
+			else if constexpr (std::is_same_v<T, RE::Spaceship::GravJumpEvent>) SetBusy(name, state < 2);
+			else if constexpr (!std::is_same_v<T, RE::Spaceship::FarTravelEvent>) SetBusy(name, state == 0);
 			return RE::BSEventNotifyControl::kContinue;
 		}
 
