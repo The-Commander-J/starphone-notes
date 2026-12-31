@@ -374,8 +374,11 @@ namespace
 	using ViewUpdate_t = std::uintptr_t (*)(void*, void*, void*, void*);
 	ViewUpdate_t g_stateOrig = nullptr;
 
+	void DriveLook(void* a_state);
+
 	std::uintptr_t State_Hook(void* a_1, void* a_2, void* a_3, void* a_4)
 	{
+		DriveLook(a_1);
 		const auto r = g_stateOrig(a_1, a_2, a_3, a_4);
 		LowerCamera();
 		PlaceHeld();
@@ -1359,7 +1362,6 @@ namespace
 
 	std::atomic_bool     g_looking{ false };    // the game's own free look is on
 	std::atomic_uint32_t g_mouseMoves{ 0 }, g_stickMoves{ 0 }, g_kept{ 0 };  // for the log
-	std::atomic_uint32_t g_wayMoves{ 0 };
 	std::atomic<float> g_shown{ 0 };  // 0 .. 1, eased
 	std::atomic<float> g_lag{ 0 };    // how far the eyes in the picture were from where the phone was held, at most
 	Vec                g_placedEye{};
@@ -1481,42 +1483,24 @@ namespace
 		return a_code == 'W' || a_code == 'A' || a_code == 'S' || a_code == 'D' || a_code == 0x1B || (a_code >= 0x70 && a_code <= 0x7B) || a_code == 0x2C || a_code == 0xC0 || a_code == 0xDC;
 	}
 
-	// Free look is the game's action "TogglePOV", held. Its handler sets a mark in PlayerControls while it is held
-	// (+0x5A), and something else, not known yet, acts on that. The action goes to the handler without its key: 0.6.5
-	// pressed Q, which does something else as soon as a player has other controls.
-	//
-	// 0.6.8 measures. What is taken from the frame's events for the user interface did not reach the ship: it kept turning.
-	// So the handlers of PlayerControls are asked themselves now, and the ways to free look are tried in one flight. Whether
-	// it is on shows in the camera turning away from the ship; the first way that works is used from then on.
-	constexpr float kLookSeen = 0.105F;  // radians, 6 degrees
+	// Looking around in the cockpit is the first-person view's own free look; the flight of 0.6.8 showed where it keeps it:
+	// +0xB8 how far to the right and +0xBC down, +0xD0 how much of that is in the picture (0 to 1), +0xDC is 0 while free
+	// look is on and 1 while the view goes back. Whatever key it is on, the player's own ends up there. The mark that the
+	// key sets in PlayerControls (0.6.6 to 0.6.8) is not enough while the phone is out.
+	constexpr std::uintptr_t kFreeYaw = 0xB8, kFreePitch = 0xBC, kFreeShare = 0xD0, kFreeBack = 0xDC;
+	// PlayerControls: where the mouse has put the ship's steering, +0x14 to +0x20
+	constexpr std::uintptr_t kSteer = 0x14;
 
-	struct Way
-	{
-		const char* what;
-		bool        keep;      // held as long as it lasts, else let go after a second
-		bool        open;      // the phone's lock on changing the view is lifted
-		bool        lookOnly;  // the mouse goes to the handler for looking, not to the ship's
-	};
-	constexpr Way kWays[] = {
-		{ "held, view unlocked", true, true, false },
-		{ "held for a second, view unlocked", false, true, false },
-		{ "held, view unlocked, mouse for looking only", true, true, true },
-		{ "held, view locked", true, false, false },
-	};
-	constexpr float kWayTime = 5.0F, kWayPause = 1.5F;
-
-	std::atomic<float>       g_lookAngle{ 0 };  // between ahead in the picture and at rest, in the ship
-	std::atomic<void*>       g_povHandler{ nullptr };
-	alignas(16) std::uint8_t g_lookEvent[0x60]{};  // ours, a copy of a real one
-	bool                     g_lookEventReady = false;
-	std::atomic_int          g_way{ -1 };      // the one that is on
-	std::atomic_int          g_wayGood{ -1 };  // the one that worked
-	std::atomic_int          g_waySay{ -1 };   // for the task to show on the phone
+	std::atomic<float>  g_lookAngle{ 0 };  // between ahead in the picture and at rest, in the ship
+	std::atomic<void*>  g_lookHandler{ nullptr };
+	std::atomic<float>  g_ownYaw{ 0 }, g_ownPitch{ 0 };  // what the mouse and the stick gave
+	std::atomic<float>  g_given{ 0 };                    // and how much that was in all
+	std::atomic_bool    g_ownLook{ false };              // the view does not turn by itself: we turn it
 
 	bool IsLook(const std::uint8_t* a_event)
 	{
 		const auto type = *reinterpret_cast<const std::uint32_t*>(a_event + 0x10);
-		return type == 1 || (type == 4 && a_event[0x08] == 2 && *reinterpret_cast<const std::uint32_t*>(a_event + 0x30) == 12);
+		return type == 1 || type == 2 || (type == 4 && a_event[0x08] == 2 && *reinterpret_cast<const std::uint32_t*>(a_event + 0x30) == 12);
 	}
 
 	// what the ship may not get while the phone is held
@@ -1529,63 +1513,72 @@ namespace
 	}
 
 	// ---- the handlers of PlayerControls ----
+	// What was taken from the frame's events for the user interface never reached the ship (0.6.3 to 0.6.7): these get
+	// events of their own. So they are asked themselves.
 
 	using Should_t = bool (*)(void*, const std::uint8_t*);
-	using Button_t = void (*)(void*, const std::uint8_t*);
-	Button_t g_povButtonOrig = nullptr;
+	using Event_t = void (*)(void*, const std::uint8_t*);
 
 	struct Handler
 	{
 		std::uint64_t id;
 		const char*   name;
 	};
-	constexpr Handler kHandlers[] = { { 433638, "TogglePOV" }, { 433589, "Look" }, { 433534, "FlightMovement" }, { 433616, "ShipEquipment" },
+	constexpr Handler kHandlers[] = { { 433589, "Look" }, { 433638, "TogglePOV" }, { 433534, "FlightMovement" }, { 433616, "ShipEquipment" },
 		{ 433573, "GravJump" }, { 433601, "PlayerCamera" }, { 433666, "WeaponAttack" }, { 433576, "AlternateAttack" }, { 433594, "Monocle" },
 		{ 433596, "Movement" }, { 433837, "Vehicle" }, { 433587, "Jump" }, { 433570, "GrabRotation" }, { 433611, "Shield" } };
-	Should_t                     g_shouldOrig[std::size(kHandlers)]{};
-	std::array<std::uintptr_t, 64> g_uiEvents{};  // the frame's events as the user interface got them
+	Should_t g_shouldOrig[std::size(kHandlers)]{};
+	Event_t  g_lookOrig[3]{};  // stick, cursor, mouse
 
 	void LogTaken(std::size_t a_which, const std::uint8_t* a_event, bool a_kept)
 	{
 		static std::mutex                 lock;
 		static std::vector<std::uint64_t> seen;
 		const auto type = *reinterpret_cast<const std::uint32_t*>(a_event + 0x10);
-		const auto code = type == 1 ? 0 : *reinterpret_cast<const std::uint32_t*>(a_event + 0x30);
-		const bool same = std::ranges::find(g_uiEvents, reinterpret_cast<std::uintptr_t>(a_event)) != g_uiEvents.end();
-		const auto key = std::uint64_t(a_which) << 48 | std::uint64_t(a_event[0x08]) << 44 | std::uint64_t(type) << 40 | std::uint64_t(g_byUs) << 39 | std::uint64_t(a_kept) << 38 | std::uint64_t(same) << 37 | code;
+		const auto code = type == 1 || type == 2 ? 0 : *reinterpret_cast<const std::uint32_t*>(a_event + 0x30);
+		const auto key = std::uint64_t(a_which) << 48 | std::uint64_t(a_event[0x08]) << 44 | std::uint64_t(type) << 40 | std::uint64_t(g_byUs) << 39 | std::uint64_t(a_kept) << 38 | code;
 		std::lock_guard lk(lock);
 		if (seen.size() >= 160 || std::ranges::find(seen, key) != seen.end()) return;
 		seen.push_back(key);
 		const auto* name = reinterpret_cast<const RE::BSFixedString*>(a_event + 0x28)->c_str();
-		REX::INFO("handler: {} takes '{}' (device {} type {} code {:X}), phone {}{}, {} the interface's event", kHandlers[a_which].name, name ? name : "", a_event[0x08], type, code,
-			g_byUs.load(), a_kept ? ", kept from it" : "", same ? "is" : "not");
+		REX::INFO("handler: {} takes '{}' (device {} type {} code {:X}), phone {}{}", kHandlers[a_which].name, name ? name : "", a_event[0x08], type, code, g_byUs.load(), a_kept ? ", kept from it" : "");
 	}
 
 	template <std::size_t N>
 	bool Should_Hook(void* a_handler, const std::uint8_t* a_event)
 	{
 		const bool r = g_shouldOrig[N](a_handler, a_event);
-		if constexpr (N == 0) g_povHandler = a_handler;
-		if (!r || a_event == g_lookEvent || g_worldGone || !g_now.Cockpit() || g_now.menu) return r;
-		bool keep = false;
-		if (g_byUs) {
-			const int way = g_way;
-			if (IsLook(a_event)) keep = way < 0 || (kWays[way].lookOnly && N != 1);
-			else keep = ForPhone(a_event);
-		}
+		if constexpr (N == 0) g_lookHandler = a_handler;
+		if (!r || g_worldGone || !g_now.Cockpit() || g_now.menu) return r;
+		const bool keep = g_byUs && (IsLook(a_event) ? !g_looking : ForPhone(a_event));
 		LogTaken(N, a_event, keep);
 		return !keep;
 	}
 
-	void PovButton_Hook(void* a_handler, const std::uint8_t* a_event)
+	// The player looks around with it, and the ship keeps its course.
+	template <std::size_t N>
+	void Look_Hook(void* a_handler, const std::uint8_t* a_event)
 	{
-		const float value = *reinterpret_cast<const float*>(a_event + 0x48), secs = *reinterpret_cast<const float*>(a_event + 0x4C);
-		static int  lines = 0;
-		g_povButtonOrig(a_handler, a_event);
-		if ((value != 0.0F && secs != 0.0F) || lines >= 60) return;
-		++lines;
+		g_lookOrig[N](a_handler, a_event);
+		if (!g_byUs || g_worldGone || !g_now.Cockpit()) return;
 		const auto data = ReadPtr(reinterpret_cast<std::uintptr_t>(a_handler) + 0x40);
-		REX::INFO("look: {} event, value {:.0f} held {:.2f}, mark {:X}", a_event == g_lookEvent ? "our" : "the player's", value, secs, data ? ReadPtr(data + 0x58) : 0);
+		if (!data) return;
+		if constexpr (N == 2) {
+			const auto* by = reinterpret_cast<const std::int32_t*>(a_event + 0x38);
+			g_ownYaw = g_ownYaw + by[0] * 0.0016F;
+			g_ownPitch = g_ownPitch + by[1] * 0.0016F;
+			g_given = g_given + (std::abs(by[0]) + std::abs(by[1])) * 0.0016F;
+		} else if constexpr (N == 0) {
+			if (!IsLook(a_event)) return;
+			const auto* by = reinterpret_cast<const float*>(a_event + 0x38);
+			const auto  give = [](float a_v) { return std::isfinite(a_v) && std::abs(a_v) > 0.12F ? a_v * std::abs(a_v) * 0.03F : 0.0F; };
+			g_ownYaw = g_ownYaw + give(by[0]);
+			g_ownPitch = g_ownPitch - give(by[1]);
+			g_given = g_given + std::abs(give(by[0])) + std::abs(give(by[1]));
+		}
+		g_ownYaw = std::clamp(g_ownYaw.load(), -1.2F, 1.2F);
+		g_ownPitch = std::clamp(g_ownPitch.load(), -0.7F, 0.7F);
+		std::memset(reinterpret_cast<void*>(data + kSteer), 0, 16);
 	}
 
 	template <std::size_t... N>
@@ -1606,228 +1599,87 @@ namespace
 
 	void InstallLook()
 	{
-		auto** at = reinterpret_cast<void**>(REL::ID(kHandlers[0].id).address()) + 8;  // OnButtonEvent
-		if (!InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(at)))) {
-			REX::WARN("look: the game's handler is not where it was");
-			return;
-		}
-		g_povButtonOrig = reinterpret_cast<Button_t>(*at);
-		void* old = nullptr;
-		if (!PatchSlot(at, reinterpret_cast<void*>(&PovButton_Hook), old)) REX::ERROR("look: the game's handler could not be hooked");
 		PatchHandlers(std::make_index_sequence<std::size(kHandlers)>{});
-	}
-
-	// Straight to the game's handler. 0.6.6 put the event behind the frame's own ones, and there it never arrived.
-	void SendLook(bool a_down, float a_secs)
-	{
-		static const RE::BSFixedString name{ "TogglePOV" };
-		auto*                          handler = g_povHandler.load();
-		if (!handler || !g_povButtonOrig) return;
-		g_lookEvent[0x08] = 1;  // as from the middle button of the mouse, not the key that was copied
-		*reinterpret_cast<std::uint32_t*>(g_lookEvent + 0x30) = 2;
-		*reinterpret_cast<std::uintptr_t*>(g_lookEvent + 0x18) = 0;
-		*reinterpret_cast<std::uint32_t*>(g_lookEvent + 0x24) = 0;
-		*reinterpret_cast<RE::BSFixedString*>(g_lookEvent + 0x28) = name;
-		*reinterpret_cast<bool*>(g_lookEvent + 0x34) = false;
-		*reinterpret_cast<float*>(g_lookEvent + 0x48) = a_down ? 1.0F : 0.0F;
-		*reinterpret_cast<float*>(g_lookEvent + 0x4C) = a_secs;
-		PovButton_Hook(handler, g_lookEvent);
-	}
-
-	// the phone's lock on changing the view, lifted while a way asks for that
-	void OpenView(bool a_open)
-	{
-		static bool lifted = false;
-		auto*       enable = RE::BSInputEnableManager::GetSingleton();
-		if (!enable) return;
-		auto&      flags = *reinterpret_cast<std::uint32_t*>(&enable->m_cachedOtherEventFlags);
-		const auto bit = std::uint32_t(RE::OTHER_EVENT_FLAG::CamSwitch);
-		if (a_open && !(flags & bit)) {
-			flags |= bit;
-			if (!lifted) REX::INFO("look: view unlocked, controls {:X}", flags);
-			lifted = true;
-		} else if (!a_open && lifted) {
-			if (g_byUs) flags &= ~bit;  // put away: the phone lifts it itself
-			lifted = false;
-		}
-	}
-
-	// What changes in the camera and the controls when free look goes on: the player's own, and then ours next to it.
-	struct Watched
-	{
-		const char*                      name;
-		std::uintptr_t                   at = 0;
-		std::array<std::uint32_t, 0x180> was{};
-	};
-	std::array<Watched, 4> g_watched{ { { "controls" }, { "camera" }, { "first" }, { "ship" } } };
-
-	void Remember()
-	{
-		const auto cam = reinterpret_cast<std::uintptr_t>(RE::PlayerCamera::GetSingleton());
-		const auto handler = reinterpret_cast<std::uintptr_t>(g_povHandler.load());
-		g_watched[0].at = handler ? ReadPtr(handler + 0x40) : 0;
-		g_watched[1].at = cam;
-		g_watched[2].at = cam ? ReadPtr(cam + 0x188) : 0;
-		const auto ship = cam ? ReadPtr(cam + 0x228) : 0;
-		g_watched[3].at = ship ? ReadPtr(ship + 8) : 0;
-		for (auto& w : g_watched) {
-			if (!w.at) continue;
-			for (std::size_t i = 0; i < w.was.size(); ++i) w.was[i] = ReadAt<std::uint32_t>(w.at + i * 4);
-		}
-	}
-
-	void LogChanged(const char* a_when)
-	{
-		for (const auto& w : g_watched) {
-			if (!w.at) continue;
-			std::string s;
-			int         n = 0;
-			for (std::size_t i = 0; i < w.was.size() && n < 45; ++i) {
-				const auto now = ReadAt<std::uint32_t>(w.at + i * 4);
-				if (now == w.was[i]) continue;
-				++n;
-				s += std::format(" {:X}:{:X}>{:X}", i * 4, w.was[i], now);
+		void* const hooks[] = { reinterpret_cast<void*>(&Look_Hook<0>), reinterpret_cast<void*>(&Look_Hook<1>), reinterpret_cast<void*>(&Look_Hook<2>) };
+		for (std::size_t i = 0; i < std::size(hooks); ++i) {
+			auto** at = reinterpret_cast<void**>(REL::ID(kHandlers[0].id).address()) + 4 + i;  // OnThumbstickEvent, OnCursorMoveEvent, OnMouseMoveEvent
+			if (!InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(at)))) {
+				REX::WARN("look: the handler's function {} is not where it was", 4 + i);
+				continue;
 			}
-			REX::INFO("changed: {} {}{}", a_when, w.name, s);
+			g_lookOrig[i] = reinterpret_cast<Event_t>(*at);
+			void* old = nullptr;
+			if (!PatchSlot(at, hooks[i], old)) REX::ERROR("look: the handler's function {} could not be hooked", 4 + i);
 		}
 	}
 
-	// the player's own free look, with the phone away
-	void WatchPlayer()
+	// Before the first-person view works out its frame: free look on while the phone is held in the cockpit.
+	void DriveLook(void* a_state)
 	{
-		static int   runs = 0;
-		static int   step = 0;
+		static bool              on = false, odd = false;
 		static Clock::time_point since{};
-		const auto   data = g_povHandler.load() ? ReadPtr(reinterpret_cast<std::uintptr_t>(g_povHandler.load()) + 0x40) : 0;
-		if (!data || runs >= 4) return;
-		const bool  held = ReadAt<std::uint8_t>(data + 0x5A) != 0;
-		const auto  now = Clock::now();
-		const float real = std::chrono::duration<float>(now - since).count();
-		if (step == 0) {
-			if (!held && real > 0.25F) {  // the picture before, kept fresh
-				Remember();
-				since = now;
+		static float             yaw0 = 0, pitch0 = 0;
+		const auto               at = reinterpret_cast<std::uintptr_t>(a_state);
+		auto*                    cam = RE::PlayerCamera::GetSingleton();
+		if (g_worldGone || !cam || ReadPtr(reinterpret_cast<std::uintptr_t>(cam) + 0x188) != at) return;
+		auto&      back = *reinterpret_cast<std::uint8_t*>(at + kFreeBack);
+		auto&      share = *reinterpret_cast<float*>(at + kFreeShare);
+		auto&      yaw = *reinterpret_cast<float*>(at + kFreeYaw);
+		auto&      pitch = *reinterpret_cast<float*>(at + kFreePitch);
+		const auto now = Clock::now();
+		const bool want = g_byUs && g_now.Cockpit();
+		if (!want) {
+			if (on) {
+				on = false;
+				back = 1;
+				REX::INFO("look: free look off, share {:.2f} yaw {:.2f} pitch {:.2f}", share, yaw, pitch);
 			}
-			if (held) step = 1, since = now;
-		} else if (step == 1 && (real > 0.9F || !held)) {
-			LogChanged(held ? "player, held" : "player, short press");
-			REX::INFO("look: the player's, {:.2f} off", g_lookAngle.load());
-			step = 2;
-			since = now;
-		} else if (step == 2) {
-			if (held) since = now;
-			else if (real > 1.0F) {
-				LogChanged("player, a second after");
-				REX::INFO("look: a second after the player let go, {:.2f} off", g_lookAngle.load());
-				step = 0;
-				++runs;
-			}
-		}
-	}
-
-	void LookStep()
-	{
-		static Clock::time_point since{};
-		static int               next = 0;       // the way to try
-		static bool              on = false, down = false, noted = false, ran = false;
-		static float             most = 0;
-		static Clock::time_point tapAt{};
-		static int               tap = 0;
-		const auto  now = Clock::now();
-		const float real = std::chrono::duration<float>(now - since).count();
-		const float angle = g_lookAngle;
-		const auto  stop = [&] {
-			if (down) SendLook(false, real);
-			OpenView(false);
-			on = down = false;
-			g_way = -1;
 			g_looking = false;
-			since = now;
-		};
-		if (g_worldGone || !g_now.Cockpit()) {
-			if (on) {
-				REX::INFO("look: out of the cockpit during way {}", g_way.load() + 1);
-				stop();
-			}
-			next = 0;
-			ran = false;
-			tap = 0;
+			g_ownLook = false;
 			return;
 		}
-		if (!g_byUs) {
-			g_wayMoves = 0;
-			if (on) {
-				LogChanged("ours, put away");
-				stop();
-				tap = 1;
-				tapAt = now + 800ms;
-			}
-			next = 0;
-			ran = false;
-			// still turned away a while after: it stayed on, and a short press ends it
-			if (tap == 1 && now >= tapAt) {
-				tap = angle > kLookSeen ? 2 : 0;
-				REX::INFO("look: {:.2f} off after putting away", angle);
-				if (tap) SendLook(true, 0.0F);
-				tapAt = now + 80ms;
-			} else if (tap == 2 && now >= tapAt) {
-				SendLook(false, 0.08F);
-				tap = 0;
-			}
-			if (!tap) WatchPlayer();
-			return;
-		}
-		if (g_now.menu || !g_lookEventReady || !g_povHandler) return;
+		if (odd) return;
 		if (!on) {
-			const int good = g_wayGood;
-			if (good < 0 && (ran || next >= int(std::size(kWays)))) {
-				if (!ran) {
-					ran = true;
-					g_waySay = 100;
-					REX::INFO("look: no way worked");
-				}
+			if (back > 1 || !(share >= 0.0F && share <= 1.0F) || std::abs(yaw) > 7.0F || std::abs(pitch) > 7.0F) {
+				odd = true;
+				REX::WARN("look: the view is not as expected: {} {} {} {}", back, share, yaw, pitch);
 				return;
 			}
-			// the first one waits for the mouse or the stick to be moved
-			if (good < 0 && next == 0 && g_wayMoves == 0) return;
-			if (real < (good < 0 && next > 0 ? kWayPause : 0.3F)) return;
-			const int way = good >= 0 ? good : next++;
-			REX::INFO("look: way {}: {}, {:.2f} off before", way + 1, kWays[way].what, angle);
-			if (good < 0) g_waySay = way;
-			Remember();
-			g_wayMoves = 0;
-			g_way = way;
-			g_looking = true;
-			on = down = true;
-			noted = false;
-			most = 0;
+			on = true;
 			since = now;
-			if (kWays[way].open) OpenView(true);
-			SendLook(true, 0.0F);
-			return;
+			yaw0 = yaw, pitch0 = pitch;
+			g_ownYaw = 0.0F, g_ownPitch = 0.0F, g_given = 0.0F;
+			REX::INFO("look: free look on, was back {} share {:.2f} yaw {:.2f} pitch {:.2f}", back, share, yaw, pitch);
 		}
-		const int way = g_way;
-		if (kWays[way].open) OpenView(true);  // the game works it out anew now and then
-		most = std::max(most, angle);
-		if (down && !kWays[way].keep && real > 1.0F) {
-			SendLook(false, real);
-			down = false;
-		} else if (down) {
-			SendLook(true, real);
+		back = 0;
+		g_looking = true;
+		// the player has moved the mouse by some 15 degrees and nothing has turned: then by our own hand
+		if (!g_ownLook && now - since > 1s && g_given > 0.27F && (share < 0.5F || std::abs(yaw - yaw0) + std::abs(pitch - pitch0) < 0.01F)) {
+			REX::INFO("look: it does not turn by itself: share {:.2f} yaw {:.2f} pitch {:.2f}", share, yaw, pitch);
+			g_ownLook = true;
+			g_ownYaw = 0.0F, g_ownPitch = 0.0F;
 		}
-		if (!noted && real > 2.5F) {
-			noted = true;
-			LogChanged("ours, 2.5 s");
+		if (g_ownLook) {
+			share = std::min(1.0F, share + 0.05F);
+			yaw = g_ownYaw;
+			pitch = g_ownPitch;
 		}
-		if (g_wayGood < 0 && real > kWayTime) {
-			REX::INFO("look: way {} turned the view by {:.2f} at most, {} moves", way + 1, most, g_wayMoves.load());
-			if (most > kLookSeen) {
-				g_wayGood = way;
-				g_waySay = 101;
-			} else {
-				stop();
-			}
-		}
+	}
+
+	// for the log, once a second while the phone is held in the cockpit and a while after
+	void LogLook()
+	{
+		static Clock::time_point next{}, until{};
+		const auto               now = Clock::now();
+		if (g_byUs) until = now + 3s;
+		if (now < next || now > until) return;
+		next = now + 1s;
+		auto*      cam = RE::PlayerCamera::GetSingleton();
+		const auto at = cam ? ReadPtr(reinterpret_cast<std::uintptr_t>(cam) + 0x188) : 0;
+		const auto data = g_lookHandler.load() ? ReadPtr(reinterpret_cast<std::uintptr_t>(g_lookHandler.load()) + 0x40) : 0;
+		const auto f = [](std::uintptr_t a_at) { return ReadAt<float>(a_at); };
+		if (at) REX::INFO("look: {:.2f} off, share {:.2f} yaw {:.2f} pitch {:.2f} back {}, given {:.2f}, by us {}", g_lookAngle.load(), f(at + kFreeShare), f(at + kFreeYaw), f(at + kFreePitch), ReadAt<std::uint8_t>(at + kFreeBack), g_given.load(), g_ownLook.load());
+		if (data) REX::INFO("look: controls {:.2f} {:.2f} | {:.2f} {:.2f} {:.2f} {:.2f} | {:.2f} {:.2f}", f(data + 0xC), f(data + 0x10), f(data + 0x14), f(data + 0x18), f(data + 0x1C), f(data + 0x20), f(data + 0x30), f(data + 0x34));
 	}
 
 	// how far the view is turned away from the ship
@@ -1836,7 +1688,6 @@ namespace
 		static float seated = 0;
 		static bool  known = false;
 		static Vec   rest{};
-		static float next = 0;
 		if (!g_now.Cockpit()) {
 			seated = 0;
 			known = false;
@@ -1856,11 +1707,6 @@ namespace
 		}
 		if (!known) return;
 		g_lookAngle = std::acos(std::clamp(Pose::Dot(ahead, rest), -1.0F, 1.0F));
-		next -= a_dt;
-		if (next <= 0.0F && (g_byUs || g_lookAngle > kLookSeen)) {
-			next = 1.0F;
-			REX::INFO("look: {:.2f} off, ahead is {:.2f} {:.2f} {:.2f} in the ship, passed on {}", g_lookAngle.load(), ahead[0], ahead[1], ahead[2], g_looking.load());
-		}
 	}
 
 	// for the log: what the game calls the controls in flight
@@ -1875,11 +1721,9 @@ namespace
 
 	void Input_Hook(void* a_receiver, const std::uint8_t* a_head)
 	{
-		g_uiEvents.fill(0);
 		if (!g_worldGone && g_now.Cockpit() && !g_now.menu) {
 			auto at = reinterpret_cast<std::uintptr_t>(a_head);
 			for (int i = 0; i < 256 && InGameImage(ReadPtr(at)); ++i, at = ReadPtr(at + 0x18)) {
-				if (std::size_t(i) < g_uiEvents.size()) g_uiEvents[i] = at;
 				auto*      event = reinterpret_cast<std::uint8_t*>(at);
 				const auto device = event[0x08];  // 0 keyboard, 1 mouse, 2 gamepad
 				const auto type = *reinterpret_cast<std::uint32_t*>(event + 0x10);  // 0 button, 1 mouse move, 4 thumbstick
@@ -1889,11 +1733,6 @@ namespace
 				const auto code = *reinterpret_cast<std::uint32_t*>(event + 0x30);
 				const bool disabled = *reinterpret_cast<bool*>(event + 0x34);
 				LogControl(device, type, type == 1 ? 0 : code, name.c_str(), disabled);
-				if (type == 0) {  // the pattern for ours
-					std::memcpy(g_lookEvent, event, 0x28);
-					std::memcpy(g_lookEvent + 0x30, event + 0x30, 0x30);
-					g_lookEventReady = true;
-				}
 				if (!g_byUs) continue;
 				if (type == 1 || (type == 4 && device == 2 && code == 12)) {
 					auto*      ints = reinterpret_cast<std::int32_t*>(event + 0x38);
@@ -1901,7 +1740,6 @@ namespace
 					const bool moved = type == 1 ? ints[0] || ints[1] : std::abs(floats[0]) > 0.15F || std::abs(floats[1]) > 0.15F;
 					if (moved) {
 						++(type == 1 ? g_mouseMoves : g_stickMoves);
-						++g_wayMoves;
 					}
 					if (!g_looking) {  // it would steer the ship
 						ints[0] = ints[1] = 0;
@@ -1917,7 +1755,6 @@ namespace
 			}
 		}
 		g_inputOrig(a_receiver, a_head);
-		LookStep();
 	}
 
 	void InstallInput()
@@ -2132,10 +1969,7 @@ namespace
 		const bool held = g_byUs;  // no arm then
 		HoldTick(dt, out);
 		LookTick(dt);
-		if (const int say = g_waySay.exchange(-1); say >= 0 && g_app >= 0) {
-			const auto text = say == 100 ? std::string("Fertig. Kein Weg hat den Blick gedreht.") : say == 101 ? std::string("Freier Blick aktiv.") : std::format("Weg {} von {}: jetzt umsehen.", say + 1, std::size(kWays));
-			g_phone->Notify(g_app, "Blick-Test", text.c_str());
-		}
+		LogLook();
 		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
 		if (const bool ship = held; ship != g_inShip && (ship || weight <= 0.0F)) {
 			g_inShip = ship;
