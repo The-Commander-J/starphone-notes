@@ -1484,8 +1484,8 @@ namespace
 	}
 
 	// Looking around in the cockpit is the first-person view's own free look; the flight of 0.6.8 showed where it keeps it:
-	// +0xB8 how far to the right and +0xBC down, +0xD0 how much of that is in the picture (0 to 1), +0xDC is 0 while free
-	// look is on and 1 while the view goes back. Whatever key it is on, the player's own ends up there. The mark that the
+	// +0xB8 how far to the right and +0xBC down (it stops at 0.70 and 0.35 there), +0xD0 is 1 while the player's own is on,
+	// +0xDC is 0 while free look is on and 1 while the view goes back. Whatever key it is on, the player's own ends up there. The mark that the
 	// key sets in PlayerControls (0.6.6 to 0.6.8) is not enough while the phone is out.
 	constexpr std::uintptr_t kFreeYaw = 0xB8, kFreePitch = 0xBC, kFreeShare = 0xD0, kFreeBack = 0xDC;
 	// PlayerControls: where the mouse has put the ship's steering, +0x14 to +0x20
@@ -1576,8 +1576,8 @@ namespace
 			g_ownPitch = g_ownPitch - give(by[1]);
 			g_given = g_given + std::abs(give(by[0])) + std::abs(give(by[1]));
 		}
-		g_ownYaw = std::clamp(g_ownYaw.load(), -1.2F, 1.2F);
-		g_ownPitch = std::clamp(g_ownPitch.load(), -0.7F, 0.7F);
+		g_ownYaw = std::clamp(g_ownYaw.load(), -0.70F, 0.70F);
+		g_ownPitch = std::clamp(g_ownPitch.load(), -0.35F, 0.35F);
 		std::memset(reinterpret_cast<void*>(data + kSteer), 0, 16);
 	}
 
@@ -1652,15 +1652,17 @@ namespace
 			REX::INFO("look: free look on, was back {} share {:.2f} yaw {:.2f} pitch {:.2f}", back, share, yaw, pitch);
 		}
 		back = 0;
+		share = 1.0F;
 		g_looking = true;
-		// the player has moved the mouse by some 15 degrees and nothing has turned: then by our own hand
-		if (!g_ownLook && now - since > 1s && g_given > 0.27F && (share < 0.5F || std::abs(yaw - yaw0) + std::abs(pitch - pitch0) < 0.01F)) {
+		// the ship flies straight on: nothing is left of what the mouse had steered before
+		if (const auto data = g_lookHandler.load() ? ReadPtr(reinterpret_cast<std::uintptr_t>(g_lookHandler.load()) + 0x40) : 0) std::memset(reinterpret_cast<void*>(data + kSteer), 0, 16);
+		// the player has moved the mouse by some 15 degrees and nothing has turned: then by our own hand (0.6.9 took over although it did turn)
+		if (!g_ownLook && now - since > 1s && g_given > 0.27F && std::abs(yaw - yaw0) + std::abs(pitch - pitch0) < 0.005F) {
 			REX::INFO("look: it does not turn by itself: share {:.2f} yaw {:.2f} pitch {:.2f}", share, yaw, pitch);
 			g_ownLook = true;
 			g_ownYaw = 0.0F, g_ownPitch = 0.0F;
 		}
 		if (g_ownLook) {
-			share = std::min(1.0F, share + 0.05F);
 			yaw = g_ownYaw;
 			pitch = g_ownPitch;
 		}
