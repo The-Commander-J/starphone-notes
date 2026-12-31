@@ -2,7 +2,7 @@
 includes("../lib/commonlibsf")
 
 set_project("StarPhoneSeat")
-set_version("0.6.5")
+set_version("0.6.6")
 set_license("GPL-3.0")
 set_languages("c++23")
 set_warnings("allextra")
@@ -17,7 +17,6 @@ target("StarPhoneSeat")
     })
     add_files("src/plugin.cpp")
     add_includedirs("src", "../include")
-    add_syslinks("user32")
     add_cxflags("/utf-8")
 
 target("PoseTest")
