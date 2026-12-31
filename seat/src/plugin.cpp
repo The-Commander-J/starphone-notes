@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -1358,7 +1359,6 @@ namespace
 	}
 
 	std::atomic_bool     g_looking{ false };    // the game's own free look is on
-	std::atomic_bool     g_lookAsked{ false };  // mouse or stick moved without it
 	std::atomic_uint32_t g_mouseMoves{ 0 }, g_stickMoves{ 0 }, g_kept{ 0 };  // for the log
 	std::atomic<float> g_shown{ 0 };  // 0 .. 1, eased
 	std::atomic<float> g_lag{ 0 };    // how far the eyes in the picture were from where the phone was held, at most
@@ -1482,7 +1482,7 @@ namespace
 	}
 
 	// Free look is the game's action "TogglePOV", held for about a second; a short press ends it (and changes the view when
-	// free look is off, so that is only sent once it is known to be on). The action is given to the game without its key:
+	// free look is off, so that is only sent when it is on). The action is given to the game without its key:
 	// 0.6.5 pressed Q, which does something else as soon as a player has other controls. Whether free look is on shows in
 	// the camera turning away from the ship.
 	constexpr float kLookHold = 1.3F;    // seconds
@@ -1494,7 +1494,6 @@ namespace
 	std::atomic<void*>              g_povHandler{ nullptr };
 	alignas(16) std::uint8_t        g_lookEvent[0x60]{};  // ours, a copy of a real one
 	bool                            g_lookEventReady = false;
-	std::uintptr_t                  g_lookTail = 0;  // the event ours was put behind
 	LookState                       g_lookState = LookState::kOff;
 	int                             g_lookTries = 0;
 	bool                            g_lookOurs = false;    // switched on by us
@@ -1516,13 +1515,7 @@ namespace
 	{
 		const bool r = g_povShouldOrig(a_handler, a_event);
 		g_povHandler = a_handler;
-		if (a_event != g_lookEvent) return r;
-		static int said = -1;
-		if (said != int(r)) {
-			said = r;
-			REX::INFO("look: the game would {} our event", r ? "take" : "refuse");
-		}
-		return true;
+		return r;
 	}
 
 	void PovButton_Hook(void* a_handler, const std::uint8_t* a_event)
@@ -1540,6 +1533,34 @@ namespace
 		REX::INFO("look: {} event, value {:.0f} held {:.2f}, handler{} ->{}", a_event == g_lookEvent ? "our" : "the player's", value, secs, was, PovText(a_handler));
 	}
 
+	// The game's code of the handler, for the log: what it wants to see before it switches free look on is not known.
+	void LogCode(const char* a_what, std::uintptr_t a_at, std::uintptr_t a_size)
+	{
+		if (!InGameImage(a_at)) return REX::INFO("code: {} is another plugin's", a_what);
+		static const auto base = reinterpret_cast<std::uintptr_t>(REX::W32::GetModuleHandleW(nullptr));
+		for (std::uintptr_t i = 0; i < a_size; i += 32) {
+			std::string s;
+			for (std::uintptr_t k = 0; k < 32; k += 8) s += std::format("{:016X}", std::byteswap(ReadPtr(a_at + i + k)));
+			REX::INFO("code: {} {:X} {}", a_what, a_at + i - base, s);
+		}
+	}
+
+	void LogHandlers(std::uintptr_t a_should, std::uintptr_t a_button)
+	{
+		LogCode("pov-should", a_should, 0x100);
+		LogCode("pov-button", a_button, 0x300);
+		if (!InGameImage(a_button)) return;
+		std::vector<std::uintptr_t> done;
+		for (std::uintptr_t i = 0; i < 0x200 && done.size() < 14; ++i) {
+			const auto bytes = ReadPtr(a_button + i);
+			if ((bytes & 0xFF) != 0xE8) continue;
+			const auto to = a_button + i + 5 + std::intptr_t(std::int32_t(bytes >> 8));
+			if (!InGameImage(to) || std::ranges::find(done, to) != done.end()) continue;
+			done.push_back(to);
+			LogCode("pov-calls", to, 0x120);
+		}
+	}
+
 	void InstallLook()
 	{
 		auto** at = reinterpret_cast<void**>(REL::ID(433638).address());  // PlayerControls::TogglePOVHandler
@@ -1549,6 +1570,7 @@ namespace
 		}
 		g_povShouldOrig = reinterpret_cast<Should_t>(at[1]);
 		g_povButtonOrig = reinterpret_cast<Button_t>(at[8]);
+		LogHandlers(reinterpret_cast<std::uintptr_t>(at[1]), reinterpret_cast<std::uintptr_t>(at[8]));
 		void* old = nullptr;
 		if (!PatchSlot(at + 1, reinterpret_cast<void*>(&PovShould_Hook), old) || !PatchSlot(at + 8, reinterpret_cast<void*>(&PovButton_Hook), old)) REX::ERROR("look: the game's handler could not be hooked");
 	}
@@ -1562,8 +1584,8 @@ namespace
 		g_lookForced = a_on;
 	}
 
-	// behind the frame's own events, so everything that reads them after the user interface gets it
-	void SendLook(const std::uint8_t* a_head, bool a_down, float a_secs)
+	// Straight to the game's handler. 0.6.6 put the event behind the frame's own ones, and there it never arrived.
+	void SendLook(bool a_down, float a_secs)
 	{
 		static const RE::BSFixedString name{ "TogglePOV" };
 		g_lookEvent[0x08] = 1;  // as from the middle button of the mouse, not the key that was copied
@@ -1574,27 +1596,39 @@ namespace
 		*reinterpret_cast<bool*>(g_lookEvent + 0x34) = false;
 		*reinterpret_cast<float*>(g_lookEvent + 0x48) = a_down ? 1.0F : 0.0F;
 		*reinterpret_cast<float*>(g_lookEvent + 0x4C) = a_secs;
-		auto at = reinterpret_cast<std::uintptr_t>(a_head);
-		for (int i = 0; at && i < 256; ++i) {
-			const auto next = ReadPtr(at + 0x18);
-			if (!next) {
-				*reinterpret_cast<const std::uint8_t**>(at + 0x18) = g_lookEvent;
-				g_lookTail = at;
-				return;
-			}
-			at = next;
+		auto* handler = g_povHandler.load();
+		if (!handler) return;
+		// the phone locks changing the view, and with it perhaps free look: open for this one call
+		auto*      enable = RE::BSInputEnableManager::GetSingleton();
+		auto*      flags = enable ? reinterpret_cast<std::uint32_t*>(&enable->m_cachedOtherEventFlags) : nullptr;
+		const auto bit = std::uint32_t(RE::OTHER_EVENT_FLAG::CamSwitch);
+		const bool shut = flags && !(*flags & bit);
+		if (shut) *flags |= bit;
+		const bool takes = g_povShouldOrig(handler, g_lookEvent);
+		static int said = -1;
+		if (said != int(takes) + 2 * int(shut)) {
+			said = int(takes) + 2 * int(shut);
+			REX::INFO("look: the game {} our event, changing the view was {}, controls {:X}", takes ? "takes" : "refuses", shut ? "locked" : "open", flags ? *flags : 0);
 		}
-		if (auto* handler = g_povHandler.load(); handler && g_povButtonOrig) PovButton_Hook(handler, g_lookEvent);
+		PovButton_Hook(handler, g_lookEvent);
+		if (shut) *flags &= ~bit;
 	}
 
-	void LookStep(const std::uint8_t* a_head)
+	// the handler's own mark that the button was held long enough; seen in the log of 0.6.6
+	bool LookTaken()
+	{
+		const auto* handler = static_cast<const std::uint8_t*>(g_povHandler.load());
+		return handler && handler[0x50] == 1;
+	}
+
+	void LookStep()
 	{
 		static Clock::time_point since{};
 		const auto  now = Clock::now();
 		const float real = std::chrono::duration<float>(now - since).count();
 		const float angle = g_lookAngle;
 		const auto  go = [&](LookState a_to) { g_lookState = a_to; since = now; };
-		const auto  off = [&] { go(LookState::kOff); g_looking = false; g_lookOurs = false; g_lookAsked = false; ForceLook(false); };
+		const auto  off = [&] { go(LookState::kOff); g_looking = false; g_lookOurs = false; ForceLook(false); };
 		if (g_worldGone || !g_now.Cockpit()) {
 			if (g_lookState != LookState::kOff) REX::INFO("look: out of the cockpit");
 			off();
@@ -1602,13 +1636,10 @@ namespace
 			return;
 		}
 		const bool want = g_byUs && !g_now.menu;
-		// The first time the event says at once that the key was held long enough. If the game goes by its own clock, the
-		// full time passes all the same before it is let go: a short press would change the view.
-		const float ahead = g_lookTries == 1 ? kLookHold : 0.0F;
 		switch (g_lookState) {
 		case LookState::kOff:
 			if (!g_byUs) g_lookTries = 0;
-			if (!want || !g_lookAsked || g_lookTries >= 3 || !g_lookEventReady || real < 1.0F) return;
+			if (!want || g_lookTries >= 3 || !g_lookEventReady || !g_povHandler || real < 1.0F) return;
 			g_lookMoved = 0.0F;
 			if (angle > kLookSeen) {
 				REX::INFO("look: free look is on already, {:.2f} off", angle);
@@ -1619,39 +1650,45 @@ namespace
 			}
 			++g_lookTries;
 			REX::INFO("look: free look asked for, try {}, {:.2f} off", g_lookTries, angle);
-			if (g_lookTries > 1) ForceLook(true);
+			ForceLook(true);
 			g_lookOurs = true;
 			go(LookState::kHold);
-			SendLook(a_head, true, 0.0F);
+			static_cast<std::uint8_t*>(g_povHandler.load())[0x50] = 0;  // the mark of the last time
+			SendLook(true, 0.0F);
 			return;
 		case LookState::kHold:
-			if (real < kLookHold && !(ahead > 0.0F && angle > kLookSeen)) {
-				SendLook(a_head, true, real + ahead);
-				if (real + ahead > kLookHold + 0.1F) g_looking = true;
-				return;
+			if (LookTaken()) {
+				REX::INFO("look: free look taken after {:.2f}", real);
+				SendLook(false, real);
+				g_looking = true;
+				go(LookState::kWait);
+			} else if (real < kLookHold) {
+				SendLook(true, real);
+			} else {  // not let go of: that could change the view
+				REX::INFO("look: held for {:.2f}, not taken", real);
+				off();
 			}
-			SendLook(a_head, false, real + ahead);
-			g_looking = true;
-			go(LookState::kWait);
 			return;
 		case LookState::kWait:
 			if (angle > kLookSeen) {
 				REX::INFO("look: free look is on, {:.2f} off", angle);
 				go(LookState::kOn);
-			} else if (g_lookMoved > 1.0F || (!g_byUs && real > 5.0F)) {
+			} else if (g_lookMoved > 1.0F) {
 				REX::INFO("look: no free look, {:.3f} off after {:.2f}", angle, g_lookMoved.load());
 				off();
+			} else if (!g_byUs) {
+				go(LookState::kOn);  // on, and nobody looked around
 			}
 			return;
 		case LookState::kOn:
 			if (g_byUs) return;  // a menu in between changes nothing
 			if (!g_lookOurs) return off();
 			go(LookState::kTap);
-			SendLook(a_head, true, 0.0F);
+			SendLook(true, 0.0F);
 			return;
 		case LookState::kTap:
-			if (real < 0.06F) return SendLook(a_head, true, real);
-			SendLook(a_head, false, real);
+			if (real < 0.06F) return SendLook(true, real);
+			SendLook(false, real);
 			REX::INFO("look: free look ended, {:.2f} off", angle);
 			off();
 			return;
@@ -1703,10 +1740,6 @@ namespace
 
 	void Input_Hook(void* a_receiver, const std::uint8_t* a_head)
 	{
-		if (g_lookTail) {  // the frame before is over
-			if (ReadPtr(g_lookTail + 0x18) == reinterpret_cast<std::uintptr_t>(g_lookEvent)) *reinterpret_cast<std::uintptr_t*>(g_lookTail + 0x18) = 0;
-			g_lookTail = 0;
-		}
 		static Clock::time_point last{};
 		const auto               now = Clock::now();
 		const float              frame = std::min(0.05F, std::chrono::duration<float>(now - last).count());
@@ -1739,7 +1772,6 @@ namespace
 						if (g_lookState == LookState::kWait) g_lookMoved = g_lookMoved + (type == 1 ? (std::abs(ints[0]) + std::abs(ints[1])) / 700.0F : std::min(1.0F, std::abs(floats[0]) + std::abs(floats[1])) * frame);
 					}
 					if (!g_looking) {  // it would steer the ship
-						if (moved) g_lookAsked = true;
 						ints[0] = ints[1] = 0;
 					}
 				} else if (type == 0 && *reinterpret_cast<float*>(event + 0x48) != 0.0F) {
@@ -1753,7 +1785,7 @@ namespace
 			}
 		}
 		g_inputOrig(a_receiver, a_head);
-		LookStep(a_head);
+		LookStep();
 	}
 
 	void InstallInput()
