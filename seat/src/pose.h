@@ -195,6 +195,48 @@ namespace Pose
 			{ t * n[0] * n[2] + s * n[1], t * n[1] * n[2] - s * n[0], t * n[2] * n[2] + c } } };
 	}
 
+	// the smallest turn that brings one direction to another, for the same order of factors
+	inline Mat Towards(const Vec& a_from, const Vec& a_to)
+	{
+		const Vec   f = Norm(a_from), t = Norm(a_to), n = Cross(f, t);
+		const float s = std::sqrt(Dot(n, n)), c = Dot(f, t);
+		if (s > 1e-5F) return TurnWorld(Scale(n, 1.0F / s), std::atan2(s, c));
+		if (c > 0.0F) return kIdentity;
+		return TurnWorld(Norm(std::fabs(f[0]) < 0.9F ? Cross(f, { 1, 0, 0 }) : Cross(f, { 0, 1, 0 })), 3.14159265F);
+	}
+
+	// An arm whose wrist is at a_wrist (world). Clavicle and the bones' lengths stay as they are; a_wristTurn and a_foreTurn:
+	// how wrist and forearm are turned against the bone above when the arm is at ease, so that it is not wrung. The elbow
+	// goes towards a_elbow. a_gap: what the arm is too short by.
+	inline std::array<Node, kBones> Reach(const std::array<Node, kBones>& a_rest, const Node& a_above, const Node& a_wrist, const Mat& a_wristTurn,
+		const Mat& a_foreTurn, const Vec& a_elbow, float& a_gap)
+	{
+		std::array<Node, kBones> w{};
+		Node                     up = a_above;
+		for (int b = 0; b < kBones; ++b) ComposeWorld(up, a_rest[b], w[b]), up = w[b];
+		const Vec   shoulder = TransOf(w[1]), goal = TransOf(a_wrist);
+		const auto  length = [](const Vec& v) { return std::sqrt(Dot(v, v)); };
+		const float a = length(Sub(TransOf(w[2]), shoulder)), b = length(Sub(TransOf(w[3]), TransOf(w[2])));
+		const float far = length(Sub(goal, shoulder)), d = std::fmin(std::fmax(far, std::fabs(a - b) + 0.01F), a + b - 0.002F);
+		a_gap = std::fabs(far - d);
+		const Vec   to = Norm(Sub(goal, shoulder)), side = Norm(Sub(a_elbow, Scale(to, Dot(a_elbow, to))));
+		const float along = (a * a + d * d - b * b) / (2 * d), out = std::sqrt(std::fmax(0.0F, a * a - along * along));
+		const Vec   elbow = Add(shoulder, Add(Scale(to, along), Scale(side, out))), hand = Add(shoulder, Scale(to, d));
+
+		const auto led = [](const Mat& a_turn, const Vec& a_child, const Vec& a_dir) {
+			return Orthonormal(Mul(a_turn, Towards(Mul(Transpose(a_turn), a_child), a_dir)));
+		};
+		const Mat fore = led(Mul(Transpose(a_wristTurn), RotOf(a_wrist)), TransOf(a_rest[3]), Sub(hand, elbow));
+		const Mat upper = led(Mul(Transpose(a_foreTurn), fore), TransOf(a_rest[2]), Sub(elbow, shoulder));
+		SetRot(w[1], upper);
+		SetRot(w[2], fore);
+		SetRot(w[3], RotOf(a_wrist));
+		for (int i = 0; i < 3; ++i) w[2].trans[i] = elbow[i], w[3].trans[i] = hand[i];
+		auto bones = a_rest;
+		for (int i = 1; i < kBones; ++i) bones[i] = LocalOf(w[i - 1], w[i]);
+		return bones;
+	}
+
 	// The camera that draws has its axes in another order than everything else here: forward, up, right.
 	inline Node ViewNode(const Node& a_camera)
 	{

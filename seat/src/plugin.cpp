@@ -399,6 +399,83 @@ namespace
 		REX::INFO("search: {}: '{}' with {} children:{}", a_label, NameOf(a_top), count, names);
 	}
 
+	// ---- the hand in the cockpit ----
+	// The player's body sits there, both hands at the controls and below the picture. Its left arm is led to the phone that
+	// is held before the eyes. How a hand grips the phone (where the phone is on the wrist, how wrist and fingers are bent)
+	// is taken from the player's own hand while standing with it, and kept by the phone for every character.
+
+	struct Grip
+	{
+		Node                                          phone{};           // on the wrist
+		Pose::Mat                                     wrist{}, fore{};   // turned against the bone above
+		std::vector<std::pair<std::string, Pose::Mat>> fingers;
+		bool                                          have = false;
+	};
+	constexpr const char* kGripKey = "grip1";
+
+	std::mutex         g_gripLock;
+	Grip               g_grip;
+	Node               g_phoneAt{};          // where the phone is held in the cockpit, in the world
+	bool               g_phoneHeld = false;  // and whether that is known
+	std::atomic<float> g_shown{ 0 };         // 0 .. 1, eased
+	std::atomic<float> g_reachGap{ 0 };      // how far the hand stays from where it should be, at most
+	std::atomic_uint32_t g_reached{ 0 };
+
+	std::string GripText(const Grip& a_grip)
+	{
+		std::ostringstream out;
+		out.imbue(std::locale::classic());
+		out.precision(5);
+		const auto turn = [&](const Pose::Mat& m) {
+			for (const auto& row : m)
+				for (float v : row) out << ' ' << v;
+		};
+		out << 1;
+		turn(Pose::RotOf(a_grip.phone));
+		for (float v : a_grip.phone.trans) out << ' ' << v;
+		turn(a_grip.wrist);
+		turn(a_grip.fore);
+		out << ' ' << a_grip.fingers.size();
+		for (const auto& [name, m] : a_grip.fingers) {
+			out << ' ' << name;
+			turn(m);
+		}
+		return out.str();
+	}
+
+	bool GripFrom(const std::string& a_text, Grip& a_grip)
+	{
+		std::istringstream in(a_text);
+		in.imbue(std::locale::classic());
+		const auto turn = [&](Pose::Mat& m) {
+			for (auto& row : m)
+				for (float& v : row) in >> v;
+			m = Pose::Orthonormal(m);
+		};
+		Grip        g;
+		Pose::Mat   m{};
+		int         version = 0;
+		std::size_t n = 0;
+		in >> version;
+		turn(m);
+		Pose::SetRot(g.phone, m);
+		for (float& v : g.phone.trans) in >> v;
+		g.phone.scale = 1.0F;
+		turn(g.wrist);
+		turn(g.fore);
+		if (!(in >> n) || version != 1 || n > 64) return false;
+		for (std::size_t i = 0; i < n; ++i) {
+			std::string name;
+			in >> name;
+			turn(m);
+			g.fingers.emplace_back(name, m);
+		}
+		if (!in) return false;
+		g.have = true;
+		a_grip = std::move(g);
+		return true;
+	}
+
 	// ---- the arm ----
 	// The player has two skeletons with the same bone names: the body, composed by a pose component (BGSModelNode, skeleton
 	// node +0x180), and the 1st-person one (Get3D(true)), which goes by its nodes. In a seat the second is what is seen
@@ -430,7 +507,31 @@ namespace
 		std::uint32_t     updates = 0;
 		Node              wristWas{}, wristIs{};     // relative to the eyes in the picture
 		Node              phoneIs{};
+		struct Finger
+		{
+			RE::NiAVObject* node = nullptr;
+			int             index = -1;
+			Pose::Mat       turn{};       // as it grips the phone
+			Node            nodeLocal{};  // the node's own, while ours is in it
+		};
+		std::vector<Finger> fingers;       // only in the cockpit
+		float               grip = 0;      // how much of the grip is in them
+		bool                gripped = false;  // the nodes' own transforms have it
+
+		const Finger* FingerOf(const RE::NiAVObject* a_node) const
+		{
+			const auto f = grip > 0.0F ? std::ranges::find(fingers, a_node, &Finger::node) : fingers.end();
+			return f == fingers.end() ? nullptr : &*f;
+		}
 	};
+
+	Node Bent(const Node& a_local, const Arm::Finger* a_finger, float a_weight)
+	{
+		if (!a_finger) return a_local;
+		Node to = a_local;
+		Pose::SetRot(to, a_finger->turn);
+		return Pose::Blend(a_local, to, a_weight);
+	}
 
 	std::mutex           g_armLock;  // everything below; the hooks run on job threads
 	std::vector<Arm>     g_arms;
@@ -492,11 +593,19 @@ namespace
 		a_arm.holder = nullptr;
 		a_arm.usable = false;
 		if (!entries || n == 0 || n > 4096) return;
+		const auto                 before = std::exchange(a_arm.fingers, {});
+		std::lock_guard            lk(g_gripLock);
 		for (std::uint32_t k = 0; k < n; ++k) {
 			const int   i = ReadAt<std::uint16_t>(entries + std::uintptr_t(k) * 0x10);
 			auto* const node = reinterpret_cast<RE::NiAVObject*>(ReadPtr(entries + std::uintptr_t(k) * 0x10 + 8));
 			if (!node || i >= a_arrays.count) continue;
 			const char* name = NameOf(node);
+			if (g_grip.have && name[0] == 'L' && name[1] == '_') {
+				if (const auto f = std::ranges::find_if(g_grip.fingers, [&](const auto& x) { return x.first == name; }); f != g_grip.fingers.end()) {
+					const auto old = std::ranges::find(before, node, &Arm::Finger::node);
+					a_arm.fingers.push_back({ node, i, f->second, old != before.end() && a_arm.gripped ? old->nodeLocal : AsNode(node->local) });
+				}
+			}
 			for (int b = 0; b < Pose::kBones; ++b) {
 				if (!a_arm.bone[b] && std::strcmp(name, kNames[b]) == 0) a_arm.bone[b] = node, a_arm.index[b] = i, a_arm.entry[b] = k;
 			}
@@ -537,7 +646,7 @@ namespace
 		const Node was = AsNode(a_obj->world);
 		const bool phone = std::strcmp(NameOf(a_obj), kRootName) == 0;
 		const auto at = std::ranges::find(a_arm.bone, a_obj) - std::begin(a_arm.bone);
-		const Node local = at < Pose::kBones ? a_bones[at] : phone ? AsNode(a_obj->local) : Pose::LocalOf(a_old, was);
+		const Node local = at < Pose::kBones ? a_bones[at] : phone ? AsNode(a_obj->local) : Bent(Pose::LocalOf(a_old, was), a_arm.FingerOf(a_obj), a_arm.grip);
 		Pose::ComposeWorld(AsNode(a_obj->parent->world), local, AsNode(a_obj->world));
 		if (!phone && *reinterpret_cast<const void* const*>(a_obj) != a_nodeVtbl) return;  // geometry has no child array
 		std::uint16_t count = 0;
@@ -587,6 +696,34 @@ namespace
 		return out;
 	}
 
+	// the arm with its hand at the phone, in the cockpit
+	Bones Reach(const Arm& a_arm, const Node& a_above, float a_weight)  // g_armLock held
+	{
+		std::lock_guard lk(g_gripLock);
+		Node            wrist{};
+		Pose::SetRot(wrist, Pose::Mul(Pose::Transpose(Pose::RotOf(g_grip.phone)), Pose::RotOf(g_phoneAt)));
+		wrist.scale = 1.0F;
+		const Vec at = Pose::Sub(Pose::TransOf(g_phoneAt), Pose::Mul(Pose::Transpose(Pose::RotOf(wrist)), Pose::TransOf(g_grip.phone)));
+		std::ranges::copy(at, wrist.trans);
+		// the elbow goes down and out
+		const auto body = Pose::RotOf(AsNode(a_arm.top->world));
+		const Vec  elbow = Pose::Add(Pose::Add(Pose::Scale(body[0], -0.5F), Pose::Scale(body[1], -0.1F)), Pose::Scale(body[2], -0.85F));
+		float      gap = 0;
+		Bones      out = Pose::Reach(a_arm.rest, a_above, wrist, g_grip.wrist, g_grip.fore, elbow, gap);
+		if (a_weight >= 1.0F) g_reachGap = std::max(g_reachGap.load(), gap);
+		++g_reached;
+		for (int b = 0; b < Pose::kBones; ++b) out[b] = Pose::Blend(a_arm.rest[b], out[b], a_weight);
+		return out;
+	}
+
+	// how much of the left arm is at the phone
+	float ReachWeight(const Arm& a_arm)
+	{
+		if (!a_arm.top || a_arm.top != g_players[2]) return 0.0F;
+		std::lock_guard lk(g_gripLock);
+		return g_phoneHeld && g_grip.have ? std::min(1.0F, g_shown * 1.5F) : 0.0F;
+	}
+
 	// right after the component computed
 	void PoseArm(Arm& a_arm, const Arrays& a_arrays)  // g_armLock held
 	{
@@ -617,9 +754,11 @@ namespace
 		a_arm.wristWas = a_arm.wristIs = Pose::LocalOf(drawn, wrist(a_arm.rest));
 
 		const Vec   off = Pose::Sub(Pose::TransOf(clavicle), Pose::TransOf(own));
-		const float weight = Pose::Dot(off, off) < kNear * kNear ? g_weight.load() : 0.0F;
+		const float reach = ReachWeight(a_arm);
+		const float weight = reach > 0.0F ? reach : Pose::Dot(off, off) < kNear * kNear ? g_weight.load() : 0.0F;
+		a_arm.grip = reach;
 		if (weight > 0.0F || still) {
-			const Bones bones = weight > 0.0F ? Aim(a_arm.rest, above, own, drawn, weight) : a_arm.rest;
+			const Bones bones = reach > 0.0F ? Reach(a_arm, above, reach) : weight > 0.0F ? Aim(a_arm.rest, above, own, drawn, weight) : a_arm.rest;
 			int         deepest = 0;
 			for (int i = 0; i < a_arrays.count; ++i) {
 				depth[i] = -1;
@@ -637,7 +776,9 @@ namespace
 				for (int i = 0; i < a_arrays.count; ++i) {
 					if (depth[i] != d) continue;
 					const auto at = std::ranges::find(a_arm.index, i) - std::begin(a_arm.index);
-					Pose::ComposeWorld(model[parent[i]], at < Pose::kBones ? bones[at] : Pose::LocalOf(was[parent[i]], was[i]), model[i]);
+					const auto finger = reach > 0.0F ? std::ranges::find(a_arm.fingers, i, &Arm::Finger::index) : a_arm.fingers.end();
+					Pose::ComposeWorld(model[parent[i]], at < Pose::kBones ? bones[at] :
+						Bent(Pose::LocalOf(was[parent[i]], was[i]), finger == a_arm.fingers.end() ? nullptr : &*finger, reach), model[i]);
 				}
 			}
 			MoveWorlds(a_arm, bones, a_arm.bone[0], above, *reinterpret_cast<const void* const*>(a_arm.bone[0]));
@@ -647,11 +788,23 @@ namespace
 				if (!a_arm.ours) a_arm.nodeLocal[b] = local;
 				local = weight > 0.0F ? bones[b] : a_arm.nodeLocal[b];
 			}
+			if (reach > 0.0F || a_arm.gripped) {
+				for (auto& f : a_arm.fingers) {
+					auto& local = AsNode(f.node->local);
+					if (!a_arm.gripped) f.nodeLocal = local;
+					local = Bent(f.nodeLocal, &f, reach);
+				}
+				a_arm.gripped = reach > 0.0F;
+			}
 			a_arm.written = model[top];
 			a_arm.ours = weight > 0.0F;
 			a_arm.wristIs = Pose::LocalOf(drawn, AsNode(a_arm.bone[3]->world));
 		} else if (a_arm.ours) {
 			for (int b = 0; b < Pose::kBones; ++b) AsNode(a_arm.bone[b]->local) = a_arm.nodeLocal[b];
+			if (a_arm.gripped) {
+				for (auto& f : a_arm.fingers) AsNode(f.node->local) = f.nodeLocal;
+			}
+			a_arm.gripped = false;
 			a_arm.ours = false;
 		}
 		if (auto* phone = PhoneOn(a_arm.holder)) {
@@ -687,7 +840,7 @@ namespace
 		const bool moved = arm->usable && !std::ranges::equal(arm->entry, arm->bone, [&](std::uint32_t k, const RE::NiAVObject* b) {
 			return ReadPtr(entries + std::uintptr_t(k) * 0x10 + 8) == reinterpret_cast<std::uintptr_t>(b);
 		});
-		if (moved) arm->ours = false;
+		if (moved) arm->ours = arm->gripped = false;
 		if (moved || now - arm->checked > (arm->usable ? 250ms : 1000ms)) {
 			arm->checked = now;
 			Examine(*arm, a);
@@ -1313,6 +1466,7 @@ namespace
 			REX::INFO("cockpit: not now, {}", busy);
 			return false;
 		}
+		ReadGrip();
 		LogCockpit();
 		std::lock_guard lk(g_heldLock);
 		if (!g_held) g_held = MakeModel();
@@ -1331,7 +1485,6 @@ namespace
 	constexpr std::uintptr_t kFreeYaw = 0xB8, kFreePitch = 0xBC, kFreeShare = 0xD0, kFreeBack = 0xDC;
 	std::atomic_bool     g_looking{ false };    // the game's own free look is on
 	std::atomic_uint32_t g_mouseMoves{ 0 }, g_stickMoves{ 0 }, g_kept{ 0 };  // for the log
-	std::atomic<float> g_shown{ 0 };  // 0 .. 1, eased
 	std::atomic<float> g_lag{ 0 };    // how far the eyes in the picture were from where the phone was held, at most
 	Vec                g_placedEye{};
 
@@ -1391,6 +1544,80 @@ namespace
 		AsNode(g_held->local) = Pose::LocalOf(AsNode(static_cast<RE::NiAVObject*>(g_held->parent)->world), world);
 		UpdateWorlds(g_held.get());
 		g_placedEye = Pose::TransOf(drawn);
+		std::lock_guard grip(g_gripLock);
+		g_phoneAt = world;
+		g_phoneHeld = true;
+	}
+
+	void NotHeld()
+	{
+		g_shown = 0.0F;
+		std::lock_guard lk(g_gripLock);
+		g_phoneHeld = false;
+	}
+
+	void ReadGrip()
+	{
+		static bool read = false;
+		char        text[16384]{};
+		{
+			std::lock_guard lk(g_gripLock);
+			if (g_grip.have || read) return;
+		}
+		if (g_phone->StoreGet(g_app, STARPHONE_STORE_GLOBAL, kGripKey, text, sizeof(text)) < 0) return;
+		read = true;
+		std::lock_guard lk(g_gripLock);
+		REX::INFO("grip: {}", GripFrom(text, g_grip) ? std::format("kept, {} bones in the hand", g_grip.fingers.size()) : "what was kept could not be read");
+	}
+
+	// The player's own hand, while it holds the phone standing: what does it do?
+	void GripTick(float a_dt, bool a_inHand)
+	{
+		static float still = 0;
+		static bool  done = false;
+		still = a_inHand ? still + a_dt : 0.0F;
+		if (!a_inHand) done = false;
+		if (done || still < 2.0F) return;
+		done = true;
+		const auto first = FirstPerson3D();
+		const auto model = PhoneModel();
+		auto*      wrist = FindByName(first.get(), "L_Wrist");
+		RE::NiAVObject* on = model.get();
+		while (on && std::strcmp(NameOf(on), "L_Wrist") != 0) on = on->parent;
+		if (!wrist || !on || !wrist->parent || !wrist->parent->parent) {
+			REX::WARN("grip: wrist {}, the phone's wrist {}", wrist ? "found" : "not found", on ? "found" : "not found");
+			return;
+		}
+		Grip g;
+		g.phone = Pose::LocalOf(AsNode(on->world), AsNode(model->world));
+		g.phone.scale = 1.0F;
+		g.wrist = Pose::RotOf(Pose::LocalOf(AsNode(wrist->parent->world), AsNode(wrist->world)));
+		g.fore = Pose::RotOf(Pose::LocalOf(AsNode(wrist->parent->parent->world), AsNode(wrist->parent->world)));
+		const auto* vtbl = *reinterpret_cast<const void* const*>(wrist);
+		const auto  walk = [&](auto&& a_self, RE::NiAVObject* a_obj, int a_depth) -> void {
+			if (*reinterpret_cast<const void* const*>(a_obj) != vtbl || a_depth > 8) return;
+			std::uint16_t count = 0;
+			auto* const*  kids = Children(a_obj, count);
+			for (std::uint16_t i = 0; kids && i < count && i < 64; ++i) {
+				if (!kids[i] || *reinterpret_cast<const void* const*>(kids[i]) != vtbl) continue;
+				const std::string name = NameOf(kids[i]);
+				if (!name.starts_with("L_") || name.contains("AnimObject") || name.contains(' ') || g.fingers.size() >= 64) continue;
+				g.fingers.emplace_back(name, Pose::RotOf(Pose::LocalOf(AsNode(a_obj->world), AsNode(kids[i]->world))));
+				a_self(a_self, kids[i], a_depth + 1);
+			}
+		};
+		walk(walk, wrist, 0);
+		const Vec at = Pose::TransOf(g.phone);
+		if (Pose::Dot(at, at) > 0.16F) {
+			REX::WARN("grip: the phone is {:.2f} m from the wrist, not taken", std::sqrt(Pose::Dot(at, at)));
+			return;
+		}
+		g.have = true;
+		const auto text = GripText(g);
+		REX::INFO("grip: taken from the {} hand: {}", on == wrist ? "drawn" : "other", text);
+		if (g_phone->StoreSet(g_app, STARPHONE_STORE_GLOBAL, kGripKey, text.c_str()) != 0) REX::WARN("grip: the phone did not keep that");
+		std::lock_guard lk(g_gripLock);
+		g_grip = std::move(g);
 	}
 
 	void HoldTick(float a_dt)
@@ -1402,12 +1629,18 @@ namespace
 		std::unique_lock lk(g_heldLock);
 		if (!g_held) {
 			shown = 0;
+			NotHeld();
 			return;
 		}
 		shown = std::clamp(shown + (g_byUs && first ? a_dt : -a_dt) / 0.35F, 0.0F, 1.0F);
 		const auto body = Body3D();
 		auto*      scene = body.get();
+		{
+			std::lock_guard arms(g_armLock);
+			g_players[2] = scene;
+		}
 		if (shown <= 0.0F || !first || !scene) {
+			NotHeld();
 			if (g_held->parent) Detach(g_held.get());
 			if (!g_byUs) {
 				g_held.reset();
@@ -1441,7 +1674,7 @@ namespace
 					row(view), row(was), row(RestOf(view)), row(AsNode(body->world)));
 				REX::INFO("cockpit: the model's middle is {:.3f} {:.3f} {:.3f}, radius {:.3f}", mid[0], mid[1], mid[2], bound.radius);
 			}
-			REX::INFO("cockpit: phone held, eyes off by {:.4f} at most, looking around {}, input {} {} {}", g_lag.exchange(0), g_looking.load(),
+			REX::INFO("cockpit: phone held, eyes off by {:.4f} at most, looking around {}, hand led {} times, short by {:.3f} at most, input {} {} {}", g_lag.exchange(0), g_looking.load(), g_reached.exchange(0), g_reachGap.exchange(0),
 				g_mouseMoves.exchange(0), g_stickMoves.exchange(0), g_kept.exchange(0));
 		}
 	}
@@ -2021,15 +2254,17 @@ namespace
 		}
 		const bool held = g_byUs;  // no arm then
 		HoldTick(dt);
+		const bool hand = out && !held && !g_now.Cockpit();  // for a moment after it was put away in the cockpit it still counts as out
+		GripTick(dt, hand && g_now.camera == int(RE::CameraState::kFirstPerson) && !g_now.Seated() && !g_now.menu);
 		LookTick(dt);
 		LogLook();
-		const bool want = out && !held && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
+		const bool want = hand && g_now.camera == int(RE::CameraState::kFirstPerson) && (g_mode == Mode::kOn || (g_mode == Mode::kAuto && g_now.Seated()));
 		if (const bool ship = held; ship != g_inShip && (ship || weight <= 0.0F)) {
 			g_inShip = ship;
 			TakeSteps();
 			ShowPage();
 		}
-		if (out && !held) FindSkeletons();
+		if (hand) FindSkeletons();
 		const bool contact = held || HaveArm();
 		if (contact != g_contact || (want || held) != g_active) {
 			g_contact = contact;
@@ -2058,7 +2293,7 @@ namespace
 			}
 		}
 		g_weight = weight * weight * (3.0F - 2.0F * weight);
-		PlainTick(out && !held);
+		PlainTick(hand);
 		// the hooks keep looking until our pose is out of every arm
 		static float rest = 10;
 		rest = out || weight > 0.0F ? 0.0F : rest + dt;

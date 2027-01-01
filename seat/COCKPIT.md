@@ -11,7 +11,7 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.14
+## Stand 0.6.15
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
@@ -27,3 +27,7 @@ Start, die Maustasten und alle Tasten außer W A S D, Esc und F1 bis F12 erreich
 
 Im Pilotensitz dreht sich der Kameraknoten mit dem Steuerknüppel, die Kamera darunter dreht zurück. Maßgeblich für das Bild ist deshalb
 die Kamera selbst (Knoten mal eigene Lage), nicht der Knoten.
+
+Linker Arm (ab 0.6.15): Die Figur sitzt auch im Cockpit vollständig da, die Hände an der Steuerung unterhalb des Bildes (Protokoll zu 0.6.14). Ihr linker
+Arm wird zum StarPhone geführt: die Hand so, wie die eigene es im Stehen hält (Griff und Finger werden dort nach zwei Sekunden abgenommen und
+behalten), der Ellbogen nach unten außen. Ohne abgenommenen Griff bleibt es beim StarPhone ohne Arm.

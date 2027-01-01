@@ -246,6 +246,37 @@ int main()
 			CHECK(Difference(WithoutLook(view, yaw, pitch), flat) < 1e-5F);
 		}
 	}
+	{  // the arm of the log of 0.6.14, led to the phone: the hand is there, the bones keep their lengths, the elbow is low
+		Node above = Make(2, 0.3F, { 0.02F, 35.4F, -2.8F });
+		above.scale = 1;
+		const Vec                at[kBones] = { { 0.016F, 0.080F, -0.303F }, { -0.170F, 0.070F, -0.253F }, { -0.304F, 0.109F, -0.486F }, { -0.303F, 0.348F, -0.510F } };
+		std::array<Node, kBones> rest{};
+		Node                     up = above;
+		for (int b = 0; b < kBones; ++b) {
+			Node n = Make(b % 3, 0.4F * b, Add({ 0.02F, 35.1F, -2.5F }, at[b]));
+			n.scale = 1;
+			rest[b] = LocalOf(up, n);
+			up = n;
+		}
+		const Mat loose = TurnWorld({ 0, 0, 1 }, 0.2F);
+		for (const Vec& goal : { Vec{ -0.13F, 0.25F, -0.13F }, Vec{ -0.05F, 0.35F, -0.05F }, Vec{ 0.9F, 0.9F, 0.9F } }) {
+			Node wrist = Make(1, 1.1F, Add({ 0.02F, 35.1F, -2.5F }, goal));
+			wrist.scale = 1;
+			float      gap = -1;
+			const auto bones = Reach(rest, above, wrist, loose, loose, { -0.5F, -0.1F, -0.85F }, gap);
+			Node       w[kBones], from = above;
+			for (int b = 0; b < kBones; ++b) ComposeWorld(from, bones[b], w[b]), from = w[b];
+			const Vec off = Sub(TransOf(w[3]), TransOf(wrist));
+			CHECK(std::fabs(std::sqrt(Dot(off, off)) - gap) < 1e-3F && (goal[0] > 0.5F) == (gap > 0.01F));
+			for (int b = 0; b < kBones; ++b) {
+				CHECK(std::fabs(Dot(TransOf(bones[b]), TransOf(bones[b])) - Dot(TransOf(rest[b]), TransOf(rest[b]))) < 1e-4F);
+				const Vec d = Sub(TransOf(bones[b]), TransOf(rest[b]));
+				CHECK(Dot(d, d) < 1e-5F);  // the joints stay where they are on the bone above
+			}
+			for (int i = 0; i < 3; ++i) CHECK(std::fabs(w[3].rot[i][i] - wrist.rot[i][i]) < 1e-3F);
+			if (goal[0] < 0.5F) CHECK(w[2].trans[2] < w[1].trans[2] && w[2].trans[2] < w[3].trans[2]);
+		}
+	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");
 		Hold              h;
