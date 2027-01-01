@@ -716,6 +716,110 @@ namespace
 		return out;
 	}
 
+	// The body at the controls is not drawn in the 1st-person view (0.6.16: its hand was at the phone, and nothing was to be
+	// seen). What is drawn there is the player's 1st-person model, and that one is switched off in the cockpit. While the
+	// phone is out it is switched on and put onto the body, bone by bone, each time the body was posed.
+	struct Mirror
+	{
+		struct Item
+		{
+			RE::NiAVObject* node = nullptr;
+			RE::NiAVObject* from = nullptr;  // the body's bone of the same name
+			Node            local{}, world{};  // as they were
+		};
+		RE::NiPointer<RE::NiAVObject> first, body;
+		std::vector<Item>             items;
+		int                           switched = 0;  // how often it had to be switched on
+		std::uint32_t                 copied = 0;
+	};
+	Mirror g_mirror;  // g_armLock
+
+	void Switch(RE::NiAVObject* a_obj, bool a_on)
+	{
+		using fn_t = void (*)(RE::NiAVObject*, bool);
+		reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_obj))[61])(a_obj, !a_on);  // SetAppCulled
+	}
+
+	std::string PartsOf(RE::NiAVObject* a_top)
+	{
+		std::uint16_t count = 0;
+		auto* const*  kids = Children(a_top, count);
+		std::string   s = std::format("{:X}:", a_top->flags);
+		for (std::uint16_t i = 0; kids && i < count && i < 40; ++i) {
+			if (kids[i]) s += std::format(" {}={:X}", NameOf(kids[i]), kids[i]->flags);
+		}
+		return s;
+	}
+
+	void CopyBody()  // g_armLock held
+	{
+		for (auto& i : g_mirror.items) {
+			auto* parent = static_cast<RE::NiAVObject*>(i.node->parent);
+			if (!parent) continue;
+			if (i.from) {
+				AsNode(i.node->world) = AsNode(i.from->world);
+				AsNode(i.node->local) = Pose::LocalOf(AsNode(parent->world), AsNode(i.from->world));
+			} else {
+				Pose::ComposeWorld(AsNode(parent->world), AsNode(i.node->local), AsNode(i.node->world));
+			}
+		}
+		++g_mirror.copied;
+	}
+
+	// from the task
+	void MirrorTick(bool a_on)
+	{
+		const auto      first = a_on ? FirstPerson3D() : RE::NiPointer<RE::NiAVObject>{};
+		const auto      body = a_on ? Body3D() : RE::NiPointer<RE::NiAVObject>{};
+		std::lock_guard lk(g_armLock);
+		const bool      on = first && body && first != body;
+		if (g_mirror.first && (!on || first != g_mirror.first || body != g_mirror.body)) {
+			for (auto& i : g_mirror.items) AsNode(i.node->local) = i.local, AsNode(i.node->world) = i.world;
+			if (g_mirror.switched) Switch(g_mirror.first.get(), false);
+			REX::INFO("mirror: off, switched on {} times, copied {} times", g_mirror.switched, g_mirror.copied);
+			g_mirror = {};
+		}
+		if (!on) return;
+		if (!g_mirror.first) {
+			auto* wrist = FindByName(first.get(), "L_Wrist");
+			auto* other = FindByName(body.get(), "L_Wrist");
+			if (!wrist || !other) return;
+			const auto kind = [](const RE::NiAVObject* a_n) { return *reinterpret_cast<const void* const*>(a_n); };
+			const void* kinds[] = { kind(wrist), kind(first.get()), kind(other), kind(body.get()) };
+			std::vector<RE::NiAVObject*> ours, theirs;
+			const auto walk = [&](auto&& a_self, RE::NiAVObject* a_obj, std::vector<RE::NiAVObject*>& a_out, int a_depth) -> void {
+				std::uint16_t count = 0;
+				auto* const*  kids = Children(a_obj, count);
+				for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
+					auto* k = kids[i];
+					if (!k || a_depth > 40 || a_out.size() >= 1024 || std::ranges::find(kinds, kind(k)) == std::end(kinds)) continue;
+					const char* name = NameOf(k);
+					if (std::strcmp(name, kRootName) == 0 || std::strcmp(name, "ExportScene") == 0 || std::strcmp(name, "HumanExportRoot") == 0) continue;
+					a_out.push_back(k);  // parents come first
+					a_self(a_self, k, a_out, a_depth + 1);
+				}
+			};
+			walk(walk, first.get(), ours, 0);
+			walk(walk, body.get(), theirs, 0);
+			std::size_t same = 0;
+			for (auto* n : ours) {
+				const auto f = std::ranges::find_if(theirs, [&](auto* o) { return std::strcmp(NameOf(o), NameOf(n)) == 0; });
+				g_mirror.items.push_back({ n, f == theirs.end() ? nullptr : *f, AsNode(n->local), AsNode(n->world) });
+				same += f != theirs.end();
+			}
+			g_mirror.first = first;
+			g_mirror.body = body;
+			REX::INFO("mirror: {} bones of the 1st-person model, {} of the body, {} the same", ours.size(), theirs.size(), same);
+			REX::INFO("mirror: 1st person {}", PartsOf(first.get()));
+			REX::INFO("mirror: body {}", PartsOf(body.get()));
+			CopyBody();
+		}
+		if (first->flags & 1) {
+			Switch(first.get(), true);
+			if (++g_mirror.switched <= 3) REX::INFO("mirror: switched on, now {:X}", first->flags);
+		}
+	}
+
 	// how much of the left arm is at the phone
 	float ReachWeight(const Arm& a_arm)
 	{
@@ -807,6 +911,7 @@ namespace
 			a_arm.gripped = false;
 			a_arm.ours = false;
 		}
+		if (g_mirror.body && g_mirror.body.get() == a_arm.top) CopyBody();
 		if (auto* phone = PhoneOn(a_arm.holder)) {
 			Node world{};
 			Pose::ComposeWorld(AsNode(a_arm.holder->world), AsNode(phone->local), world);
@@ -1479,6 +1584,14 @@ namespace
 	// a load: the scene is gone or going, nothing in it is touched any more
 	void DropHeld()
 	{
+		{
+			std::lock_guard arms(g_armLock);
+			new (&g_mirror.first) RE::NiPointer<RE::NiAVObject>();
+			new (&g_mirror.body) RE::NiPointer<RE::NiAVObject>();
+			g_mirror.items.clear();
+			g_mirror.switched = 0;
+			g_mirror.copied = 0;
+		}
 		std::lock_guard lk(g_heldLock);
 		new (&g_held) RE::NiPointer<RE::NiAVObject>();
 		g_byUs = false;
@@ -1620,6 +1733,7 @@ namespace
 		}
 		tries = 8;
 		g.have = true;
+		REX::INFO("grip: 1st person {}", PartsOf(first.get()));  // what is drawn of it while standing
 		const auto text = GripText(g);
 		REX::INFO("grip: taken from the {} hand: {}", on == wrist ? "drawn" : "other", text);
 		if (g_phone->StoreSet(g_app, STARPHONE_STORE_GLOBAL, kGripKey, text.c_str()) != 0) REX::WARN("grip: the phone did not keep that");
@@ -2261,6 +2375,14 @@ namespace
 		}
 		const bool held = g_byUs;  // no arm then
 		HoldTick(dt);
+		{
+			bool led = false;
+			{
+				std::lock_guard lk(g_gripLock);
+				led = g_phoneHeld && g_grip.have;
+			}
+			MirrorTick(led && g_now.Cockpit());
+		}
 		const bool hand = out && !held && !g_now.Cockpit();  // for a moment after it was put away in the cockpit it still counts as out
 		GripTick(dt, hand && g_now.camera == int(RE::CameraState::kFirstPerson) && !g_now.Seated() && !g_now.menu);
 		LookTick(dt);
