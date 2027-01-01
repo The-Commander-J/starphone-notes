@@ -420,8 +420,7 @@ namespace
 	constexpr Pose::Mat           kHoldTurn{ { { -0.14861F, 0.60523F, 0.78205F }, { -0.15768F, 0.76621F, -0.62294F }, { -0.97624F, -0.21590F, -0.01843F } } };
 
 	// The player's settings for the hand, in steps: away (5 mm), right (5 mm), up (5 mm) as the screen is seen, and how far
-	// the elbow is out (5 degrees). By the nodes the phone sits right on the wrist, but the hand was then in front of it
-	// (pictures of 0.6.17); the defaults come from comparing those with a picture of the phone in the hand while standing.
+	// the elbow is out (5 degrees). At 0 the hand is where it is while standing.
 	std::atomic_int g_handSteps[4]{};
 
 	std::mutex         g_gripLock;
@@ -1243,8 +1242,8 @@ namespace
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
 	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
-	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 7, -2, -1, 6 };  // the same, in the cockpit
-	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 7, -2, -1, 6 };     // the pilot's seat has its own
+	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7 };  // the same, in the cockpit
+	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7 };     // the pilot's seat has its own
 	bool            g_inShip = false;  // which of the two is in use and on the page
 
 	int*       Steps() { return g_inShip ? g_shipSteps : g_seatSteps; }
@@ -1325,7 +1324,7 @@ namespace
 		for (int i = 0; i < kHand; ++i) out << ' ' << g_seatSteps[i];
 		out << "\nright " << int(g_hideRight.load()) << "\ncockpit";
 		for (int i = 0; i < kHand; ++i) out << ' ' << g_shipSteps[i];
-		out << "\nhand";
+		out << "\nhand2";
 		for (int i = kHand; i < kLineCount; ++i) out << ' ' << g_shipSteps[i];
 		out << '\n';
 		std::string steps;
@@ -1356,7 +1355,7 @@ namespace
 			if (!(in >> tag >> hide) || tag != "right") hide = 1;  // not there before 0.5.2
 			bool cockpit = bool(in >> tag) && tag == "cockpit";   // "ship" up to 0.6.12, from another place
 			for (int i = 0; cockpit && i < kHand; ++i) cockpit = bool(in >> ship[i]);
-			bool hand = cockpit && (in >> tag) && tag == "hand";  // not there before 0.6.18
+			bool hand = cockpit && (in >> tag) && tag == "hand2";  // "hand" in 0.6.18, by guess
 			for (int i = kHand; hand && i < kLineCount; ++i) hand = bool(in >> ship[i]);
 			for (int i = kHand; i < kLineCount; ++i) ship[i] = hand ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
 			for (int i = 0; i < kHand; ++i) ship[i] = cockpit ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
@@ -1771,6 +1770,7 @@ namespace
 		}
 		tries = 8;
 		g.have = true;
+		REX::INFO("grip: the phone in the hand {}", PartsOf(model));
 		LogHand("1st person, standing", first.get());
 		LogHand("body, standing", body.get());
 		REX::INFO("grip: 1st person {}", PartsOf(first.get()));  // what is drawn of it while standing
@@ -1796,10 +1796,15 @@ namespace
 		shown = std::clamp(shown + (g_byUs && first ? a_dt : -a_dt) / 0.35F, 0.0F, 1.0F);
 		const auto body = Body3D();
 		auto*      scene = body.get();
+		// The 1st-person model is drawn in a layer of its own, before everything else, however far away it is: a phone that
+		// hangs on the body is always covered by the hand (the player found that out with 0.6.18). So it goes to the same model.
+		RE::NiPointer<RE::NiAVObject> drawn1st;
 		{
 			std::lock_guard arms(g_armLock);
 			g_players[2] = scene;
+			if (scene && g_mirror.first && g_mirror.body.get() == scene) drawn1st = g_mirror.first;
 		}
+		if (drawn1st) scene = drawn1st.get();
 		if (shown <= 0.0F || !first || !scene) {
 			NotHeld();
 			if (g_held->parent) Detach(g_held.get());
@@ -1812,7 +1817,10 @@ namespace
 		g_shown = shown * shown * (3.0F - 2.0F * shown);
 		const bool fresh = g_held->parent != scene;
 		if (fresh && g_held->parent) Detach(g_held.get());
-		if (fresh) AttachTo(scene, g_held.get());
+		if (fresh) {
+			AttachTo(scene, g_held.get());
+			REX::INFO("cockpit: the phone hangs on the {}: {}", drawn1st ? "1st-person model" : "body", PartsOf(g_held.get()));
+		}
 		Vec picture{};
 		if (!fresh && RenderedEye(picture)) {
 			const Vec off = Pose::Sub(picture, g_placedEye);
