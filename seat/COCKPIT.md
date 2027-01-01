@@ -11,7 +11,7 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.17
+## Stand 0.6.18
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
@@ -32,4 +32,5 @@ Linker Arm (ab 0.6.15): Die Figur sitzt auch im Cockpit vollständig da, die Hä
 Arm wird zum StarPhone geführt: die Hand so, wie die eigene es im Stehen hält (Griff und Finger werden dort nach zwei Sekunden abgenommen und
 behalten), der Ellbogen nach unten außen. Ohne abgenommenen Griff bleibt es beim StarPhone ohne Arm. Gezeichnet wird in der
 Ich-Ansicht aber nicht diese Figur, sondern das Ich-Modell, und das schaltet Starfield im Cockpit ab. Ab 0.6.17 wird es für die Dauer eingeschaltet und
-Knochen für Knochen auf die Figur gelegt.
+Knochen für Knochen auf die Figur gelegt. Abstand, Seite und Höhe der Hand am StarPhone und der Ellbogen sind in der
+App „Sitzhaltung“ einstellbar (nur im Pilotensitz).

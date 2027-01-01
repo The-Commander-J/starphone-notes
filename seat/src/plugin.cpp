@@ -25,6 +25,7 @@
 #include <mutex>
 #include <new>
 #include <numbers>
+#include <span>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -413,6 +414,16 @@ namespace
 	};
 	constexpr const char* kGripKey = "grip1";
 
+	// How the phone is held in the cockpit, as seen from the eyes at rest (right, ahead, up). It is how a hand holds it,
+	// turned until the screen faces the eyes squarely: by 22 and 5 degrees, measured on the screen's lines in the player's
+	// picture of 0.6.2. The model's origin is at the grip, so its middle has a place of its own.
+	constexpr Pose::Mat           kHoldTurn{ { { -0.14861F, 0.60523F, 0.78205F }, { -0.15768F, 0.76621F, -0.62294F }, { -0.97624F, -0.21590F, -0.01843F } } };
+
+	// The player's settings for the hand, in steps: away (5 mm), right (5 mm), up (5 mm) as the screen is seen, and how far
+	// the elbow is out (5 degrees). By the nodes the phone sits right on the wrist, but the hand was then in front of it
+	// (pictures of 0.6.17); the defaults come from comparing those with a picture of the phone in the hand while standing.
+	std::atomic_int g_handSteps[4]{};
+
 	std::mutex         g_gripLock;
 	Grip               g_grip;
 	Node               g_phoneAt{};          // where the phone is held in the cockpit, in the world
@@ -704,10 +715,12 @@ namespace
 		Pose::SetRot(wrist, Pose::Mul(Pose::Transpose(Pose::RotOf(g_grip.phone)), Pose::RotOf(g_phoneAt)));
 		wrist.scale = 1.0F;
 		const Vec at = Pose::Sub(Pose::TransOf(g_phoneAt), Pose::Mul(Pose::Transpose(Pose::RotOf(wrist)), Pose::TransOf(g_grip.phone)));
-		std::ranges::copy(at, wrist.trans);
+		const Vec shift = Pose::Mul(Pose::Transpose(Pose::RotOf(g_phoneAt)), Pose::Mul(kHoldTurn, { g_handSteps[1] * 0.005F, g_handSteps[0] * 0.005F, g_handSteps[2] * 0.005F }));
+		std::ranges::copy(Pose::Add(at, shift), wrist.trans);
 		// the elbow goes down and out
+		const float outward = g_handSteps[3] * 5 * std::numbers::pi_v<float> / 180.0F;
 		const auto body = Pose::RotOf(AsNode(a_arm.top->world));
-		const Vec  elbow = Pose::Add(Pose::Add(Pose::Scale(body[0], -0.5F), Pose::Scale(body[1], -0.1F)), Pose::Scale(body[2], -0.85F));
+		const Vec  elbow = Pose::Add(Pose::Add(Pose::Scale(body[0], -std::sin(outward)), Pose::Scale(body[1], -0.1F)), Pose::Scale(body[2], -std::cos(outward)));
 		float      gap = 0;
 		Bones      out = Pose::Reach(a_arm.rest, a_above, wrist, g_grip.wrist, g_grip.fore, elbow, gap);
 		if (a_weight >= 1.0F) g_reachGap = std::max(g_reachGap.load(), gap);
@@ -752,6 +765,21 @@ namespace
 			if (kids[i]) s += std::format(" {}={:X}", NameOf(kids[i]), kids[i]->flags);
 		}
 		return s;
+	}
+
+	// where the phone's bone and the fingertips are on the wrist: should be the same in the hand and in the cockpit
+	void LogHand(const char* a_what, RE::NiAVObject* a_top)
+	{
+		auto* wrist = FindByName(a_top, "L_Wrist");
+		if (!wrist) return;
+		std::string s;
+		for (const char* name : { "L_AnimObject1", "L_Thumb2", "L_Index", "L_Index2", "L_Middle2", "L_Pinky2" }) {
+			auto* n = FindByName(a_top, name);
+			if (!n) continue;
+			const Node on = Pose::LocalOf(AsNode(wrist->world), AsNode(n->world));
+			s += std::format(" | {} {:.4f} {:.4f} {:.4f} own {:.4f} {:.4f} {:.4f}", name, on.trans[0], on.trans[1], on.trans[2], n->local.translate.x, n->local.translate.y, n->local.translate.z);
+		}
+		REX::INFO("hand: {}{}", a_what, s);
 	}
 
 	void CopyBody()  // g_armLock held
@@ -1206,15 +1234,17 @@ namespace
 		const char* sub;
 		int         down, up;  // steps either way
 	};
-	constexpr int   kLineCount = 7;
+	constexpr int   kLineCount = 11;
+	constexpr int   kHand = 7;  // from here on only in the cockpit
 	constexpr int   kEyes = 6;  // the eyes' height; the lines before it are the arm's
 	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 120, 40 }, { "Seite", "links / rechts", 40, 40 }, { "Abstand", "näher / weiter weg", 40, 40 },
-		 { "Neigung", "nach vorn / nach hinten", 45, 45 }, { "Drehung", "seitlich", 45, 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45, 45 }, { "Blickhöhe", "runter / hoch", 30, 30 } };
+		 { "Neigung", "nach vorn / nach hinten", 45, 45 }, { "Drehung", "seitlich", 45, 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45, 45 }, { "Blickhöhe", "runter / hoch", 30, 30 },
+		 { "Hand: Abstand", "näher / weiter weg", 20, 20 }, { "Hand: Seite", "links / rechts", 20, 20 }, { "Hand: Höhe", "runter / hoch", 20, 20 }, { "Ellbogen", "nach innen / nach außen", 6, 18 } };
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
 	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
-	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0 };  // the same, in the cockpit
-	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0 };     // the pilot's seat has its own
+	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 7, -2, -1, 6 };  // the same, in the cockpit
+	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 7, -2, -1, 6 };     // the pilot's seat has its own
 	bool            g_inShip = false;  // which of the two is in use and on the page
 
 	int*       Steps() { return g_inShip ? g_shipSteps : g_seatSteps; }
@@ -1241,6 +1271,7 @@ namespace
 	{
 		const std::string sign = a_steps < 0 ? "-" : a_steps > 0 ? "+" : "";
 		const int         n = std::abs(a_steps);
+		if (a_line >= kHand) return sign + (a_line == kHand + 3 ? std::to_string(n * 5) + "°" : std::to_string(n / 2) + (n % 2 ? ",5 cm" : " cm"));
 		return sign + (a_line == kEyes ? std::to_string(n * 2) + " cm" : a_line < 3 ? std::to_string(n) + " cm" : std::to_string(n * kTurnStep) + "°");
 	}
 
@@ -1256,12 +1287,13 @@ namespace
 		}
 		int changed = g_inShip ? 0 : (g_mode != Mode::kAuto) + !g_hideRight;
 		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
-		for (int i : { kEyes, 0, 1, 2, 3, 4, 5 }) {
+		for (int i : { kEyes, 0, 1, 2, 3, 4, 5, kHand, kHand + 1, kHand + 2, kHand + 3 }) {
+			if (!g_inShip && i >= kHand) continue;
 			if (g_inShip && i == kEyes) continue;  // the pilot's eyes stay where they are
 			const int  v = Steps()[i];
 			const auto value = v == Defaults()[i] ? ValueText(i, v) + " (Standard)" : ValueText(i, v) + " (Standard " + ValueText(i, Defaults()[i]) + ")";
 			changed += v != Defaults()[i];
-			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + std::to_string(i) +
+			p += std::string(R"({"slider":")") + kLines[i].name + R"(","sub":")" + value + " · " + kLines[i].sub + R"(","to":"adj:)" + char('0' + i) +
 			     R"(:{n}","min":)" + std::to_string(-kLines[i].down) + R"(,"max":)" + std::to_string(kLines[i].up) + R"(,"start":)" +
 			     std::to_string(v) + "},";
 		}
@@ -1281,6 +1313,7 @@ namespace
 	{
 		std::lock_guard lk(g_armLock);
 		for (int i = 0; i < kEyes; ++i) g_armSteps[i] = Steps()[i];
+		for (int i = 0; i < 4; ++i) g_handSteps[i] = g_shipSteps[kHand + i];
 	}
 
 	// kept by the phone for the character being played
@@ -1289,12 +1322,14 @@ namespace
 		std::ostringstream out;
 		Pose::Save(out, Pose::Hold{});  // no longer used; kept so that settings of 0.5.0 stay readable
 		out << "mode " << int(g_mode) << "\nsteps";
-		for (int v : g_seatSteps) out << ' ' << v;
+		for (int i = 0; i < kHand; ++i) out << ' ' << g_seatSteps[i];
 		out << "\nright " << int(g_hideRight.load()) << "\ncockpit";
-		for (int v : g_shipSteps) out << ' ' << v;
+		for (int i = 0; i < kHand; ++i) out << ' ' << g_shipSteps[i];
+		out << "\nhand";
+		for (int i = kHand; i < kLineCount; ++i) out << ' ' << g_shipSteps[i];
 		out << '\n';
 		std::string steps;
-		for (int v : g_seatSteps) steps += " " + std::to_string(v);
+		for (int v : std::span(g_seatSteps, kHand)) steps += " " + std::to_string(v);
 		std::string cockpit;
 		for (int v : g_shipSteps) cockpit += " " + std::to_string(v);
 		if (g_phone->StoreSet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, out.str().c_str()) == 0) REX::INFO("pose: saved, steps{}, cockpit{}", steps, cockpit);
@@ -1306,6 +1341,7 @@ namespace
 		Pose::Hold    hold;
 		int           mode = 0, hide = 1, steps[kLineCount]{}, ship[kLineCount]{};
 		std::ranges::copy(kDefaults, steps);
+		std::ranges::copy(kShipDefaults, ship);
 		char          text[8192]{};
 		if (g_phone->StoreGet(g_app, STARPHONE_STORE_CHARACTER, kStoreKey, text, sizeof(text)) < 0) {
 			REX::INFO("pose: none saved for this character, starting with the defaults");
@@ -1313,14 +1349,17 @@ namespace
 			std::istringstream in(text);
 			std::string        tag;
 			bool               good = Pose::Load(in, hold) && (in >> tag >> mode) && tag == "mode" && mode >= 0 && mode <= 2 && (in >> tag) && tag == "steps";
-			for (int i = 0; good && i < kLineCount; ++i) {
+			for (int i = 0; good && i < kHand; ++i) {
 				good = bool(in >> steps[i]);
 				steps[i] = std::clamp(steps[i], -kLines[i].down, kLines[i].up);
 			}
 			if (!(in >> tag >> hide) || tag != "right") hide = 1;  // not there before 0.5.2
 			bool cockpit = bool(in >> tag) && tag == "cockpit";   // "ship" up to 0.6.12, from another place
-			for (int i = 0; cockpit && i < kLineCount; ++i) cockpit = bool(in >> ship[i]);
-			for (int i = 0; i < kLineCount; ++i) ship[i] = cockpit ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
+			for (int i = 0; cockpit && i < kHand; ++i) cockpit = bool(in >> ship[i]);
+			bool hand = cockpit && (in >> tag) && tag == "hand";  // not there before 0.6.18
+			for (int i = kHand; hand && i < kLineCount; ++i) hand = bool(in >> ship[i]);
+			for (int i = kHand; i < kLineCount; ++i) ship[i] = hand ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
+			for (int i = 0; i < kHand; ++i) ship[i] = cockpit ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
 			if (good) {
 				REX::INFO("pose: loaded, mode {}, steps {} {} {} {} {} {} {}", mode, steps[0], steps[1], steps[2], steps[3], steps[4], steps[5], steps[6]);
 			} else {
@@ -1348,7 +1387,7 @@ namespace
 	// "adj:<line>:..." -> line, else -1
 	int LineOf(const std::string& a_target)
 	{
-		return a_target.size() >= 5 && a_target.starts_with("adj:") && a_target[4] >= '0' && a_target[4] <= '6' ? a_target[4] - '0' : -1;
+		return a_target.size() >= 5 && a_target.starts_with("adj:") && a_target[4] >= '0' && a_target[4] < '0' + kLineCount ? a_target[4] - '0' : -1;
 	}
 
 	std::int32_t OnEvent(void*, const StarPhoneEvent* a_event)
@@ -1476,10 +1515,6 @@ namespace
 	std::atomic_bool              g_byUs{ false };  // the phone was taken out by our own means
 	std::mutex                    g_heldLock;
 	RE::NiPointer<RE::NiAVObject> g_held;  // the model we show
-	// How the phone is held in the cockpit, as seen from the eyes at rest (right, ahead, up). It is how a hand holds it,
-	// turned until the screen faces the eyes squarely: by 22 and 5 degrees, measured on the screen's lines in the player's
-	// picture of 0.6.2. The model's origin is at the grip, so its middle has a place of its own.
-	constexpr Pose::Mat           kHoldTurn{ { { -0.14861F, 0.60523F, 0.78205F }, { -0.15768F, 0.76621F, -0.62294F }, { -0.97624F, -0.21590F, -0.01843F } } };
 	constexpr Vec                 kHoldMiddle{ 0.036F, -0.064F, -0.122F };  // the middle, in the model
 	constexpr Vec                 kHoldAt{ 0.0F, 0.22F, -0.015F };          // where the middle is held
 
@@ -1736,6 +1771,8 @@ namespace
 		}
 		tries = 8;
 		g.have = true;
+		LogHand("1st person, standing", first.get());
+		LogHand("body, standing", body.get());
 		REX::INFO("grip: 1st person {}", PartsOf(first.get()));  // what is drawn of it while standing
 		const auto text = GripText(g);
 		REX::INFO("grip: taken from the {} hand: {}", on == wrist ? "drawn" : "other", text);
@@ -2193,6 +2230,12 @@ namespace
 		};
 		REX::INFO("cockpit: 1st person {} | body {} | phone {} | camera {}", text(first.get()), text(body.get()), text(model.get()), text(CameraRoot()));
 		LogBodies(first.get(), body.get());
+		static Clock::time_point nextHand{};
+		if (g_shown >= 1.0F && Clock::now() > nextHand) {
+			nextHand = Clock::now() + 20s;
+			LogHand("1st person, cockpit", first.get());
+			LogHand("body, cockpit", body.get());
+		}
 	}
 
 	void InstallAction()
