@@ -715,7 +715,7 @@ namespace
 		Pose::SetRot(wrist, Pose::Mul(Pose::Transpose(Pose::RotOf(g_grip.phone)), Pose::RotOf(g_phoneAt)));
 		wrist.scale = 1.0F;
 		const Vec at = Pose::Sub(Pose::TransOf(g_phoneAt), Pose::Mul(Pose::Transpose(Pose::RotOf(wrist)), Pose::TransOf(g_grip.phone)));
-		const Vec shift = Pose::Mul(Pose::Transpose(Pose::RotOf(g_phoneAt)), Pose::Mul(kHoldTurn, { g_handSteps[1] * 0.005F, g_handSteps[0] * 0.005F, g_handSteps[2] * 0.005F }));
+		const Vec shift = Pose::Mul(Pose::Transpose(Pose::RotOf(g_phoneAt)), Pose::Mul(kHoldTurn, Vec{ g_handSteps[1] * 0.005F, g_handSteps[0] * 0.005F, g_handSteps[2] * 0.005F }));
 		std::ranges::copy(Pose::Add(at, shift), wrist.trans);
 		// the elbow goes down and out
 		const float outward = g_handSteps[3] * 5 * std::numbers::pi_v<float> / 180.0F;
