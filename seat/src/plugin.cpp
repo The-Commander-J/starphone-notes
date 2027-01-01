@@ -1444,6 +1444,8 @@ namespace
 		return since < 60s ? g_busy.load() : nullptr;
 	}
 
+	void ReadGrip();
+
 	bool Perform_Hook(void* a_data)
 	{
 		const auto data = reinterpret_cast<std::uintptr_t>(a_data);
