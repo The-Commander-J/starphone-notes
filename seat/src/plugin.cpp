@@ -1576,15 +1576,19 @@ namespace
 	void GripTick(float a_dt, bool a_inHand)
 	{
 		static float still = 0;
-		static bool  done = false;
+		static int   tries = 0;
 		still = a_inHand ? still + a_dt : 0.0F;
-		if (!a_inHand) done = false;
-		if (done || still < 2.0F) return;
-		done = true;
-		const auto first = FirstPerson3D();
-		const auto model = PhoneModel();
+		if (!a_inHand) tries = 0;
+		if (tries >= 8 || still < 2.0F + 0.5F * tries) return;
+		++tries;
+		const auto first = FirstPerson3D(), body = Body3D();
+		const auto kept = PhoneModel();  // mostly none: the phone then has to be looked for (0.6.15 did not, and had no grip)
 		auto*      wrist = FindByName(first.get(), "L_Wrist");
-		RE::NiAVObject* on = model.get();
+		auto*      model = kept.get();
+		for (auto* from : { first.get(), body.get() }) {
+			if (!model) model = FindByName(from, kRootName);
+		}
+		RE::NiAVObject* on = model;
 		while (on && std::strcmp(NameOf(on), "L_Wrist") != 0) on = on->parent;
 		if (!wrist || !on || !wrist->parent || !wrist->parent->parent) {
 			REX::WARN("grip: wrist {}, the phone's wrist {}", wrist ? "found" : "not found", on ? "found" : "not found");
@@ -1614,6 +1618,7 @@ namespace
 			REX::WARN("grip: the phone is {:.2f} m from the wrist, not taken", std::sqrt(Pose::Dot(at, at)));
 			return;
 		}
+		tries = 8;
 		g.have = true;
 		const auto text = GripText(g);
 		REX::INFO("grip: taken from the {} hand: {}", on == wrist ? "drawn" : "other", text);
