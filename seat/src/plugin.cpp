@@ -1781,6 +1781,58 @@ namespace
 		g_grip = std::move(g);
 	}
 
+	// The renderer draws the 1st-person model with a view and a depth of its own. What belongs to that is marked on each
+	// geometry and on each fade node (0x0008 the layer and its field of view, 0x1000 its depth), not in the scene graph, so
+	// hanging the phone on the model is not enough. Found in OSF Animation (ozooma10, GPL-3.0), which does it for its props.
+	RE::NiAVObject* AsKind(RE::NiAVObject* a_obj, int a_slot)  // NiObject's casts: 3 a node, 7 a fade node, 9 a geometry
+	{
+		using fn_t = RE::NiAVObject* (*)(RE::NiAVObject*);
+		return reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_obj))[a_slot])(a_obj);
+	}
+
+	void MarkFirstPerson(RE::NiAVObject* a_top, bool a_on)
+	{
+		using fn_t = void (*)(RE::NiAVObject*, std::uint16_t, bool);
+		static const auto markGeometry = reinterpret_cast<fn_t>(REL::ID(147296).address());
+		static const auto markFade = reinterpret_cast<fn_t>(REL::ID(126965).address());
+		int               geometries = 0, fades = 0;
+		const auto        walk = [&](auto&& a_self, RE::NiAVObject* a_obj, int a_depth) -> void {
+			if (auto* geometry = AsKind(a_obj, 9)) {
+				markGeometry(geometry, 0x0008, a_on);
+				markGeometry(geometry, 0x1000, a_on);
+				++geometries;
+				return;
+			}
+			if (auto* fade = AsKind(a_obj, 7)) {
+				markFade(fade, 0x0008, a_on);
+				markFade(fade, 0x1000, a_on);
+				++fades;
+			}
+			if (!AsKind(a_obj, 3) || a_depth > 16) return;
+			std::uint16_t count = 0;
+			auto* const*  kids = Children(a_obj, count);
+			for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
+				if (kids[i]) a_self(a_self, kids[i], a_depth + 1);
+			}
+		};
+		walk(walk, a_top, 0);
+		REX::INFO("cockpit: 1st-person layer {} for {} geometries and {} fade nodes", a_on ? "on" : "off", geometries, fades);
+	}
+
+	// What was hung on a model later is made known to its renderer side.
+	void RegisterParts(RE::NiAVObject* a_scene)
+	{
+		static const auto registerModel = reinterpret_cast<void (*)(RE::NiAVObject*)>(REL::ID(126963).address());
+		for (auto* n = a_scene; n; n = static_cast<RE::NiAVObject*>(n->parent)) {
+			if (auto* fade = AsKind(n, 7)) {
+				registerModel(fade);
+				REX::INFO("cockpit: registered with '{}'", NameOf(n));
+				return;
+			}
+		}
+		REX::INFO("cockpit: nothing to register with");
+	}
+
 	void HoldTick(float a_dt)
 	{
 		static float shown = 0, next = 0;
@@ -1820,6 +1872,7 @@ namespace
 		if (fresh) {
 			AttachTo(scene, g_held.get());
 			REX::INFO("cockpit: the phone hangs on the {}: {}", drawn1st ? "1st-person model" : "body", PartsOf(g_held.get()));
+			MarkFirstPerson(g_held.get(), bool(drawn1st));
 		}
 		Vec picture{};
 		if (!fresh && RenderedEye(picture)) {
@@ -1827,7 +1880,10 @@ namespace
 			g_lag = std::max(g_lag.load(), std::sqrt(Pose::Dot(off, off)));
 		}
 		lk.unlock();
-		if (fresh) PlaceHeld();
+		if (fresh) {
+			PlaceHeld();
+			if (drawn1st) RegisterParts(scene);
+		}
 		next -= a_dt;
 		if (fresh || next <= 0.0F) {
 			next = 3.0F;
