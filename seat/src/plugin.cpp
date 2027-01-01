@@ -716,6 +716,9 @@ namespace
 		return out;
 	}
 
+	RE::NiPointer<RE::NiAVObject> FirstPerson3D();
+	RE::NiPointer<RE::NiAVObject> Body3D();
+
 	// The body at the controls is not drawn in the 1st-person view (0.6.16: its hand was at the phone, and nothing was to be
 	// seen). What is drawn there is the player's 1st-person model, and that one is switched off in the cockpit. While the
 	// phone is out it is switched on and put onto the body, bone by bone, each time the body was posed.
@@ -772,8 +775,8 @@ namespace
 		const auto      first = a_on ? FirstPerson3D() : RE::NiPointer<RE::NiAVObject>{};
 		const auto      body = a_on ? Body3D() : RE::NiPointer<RE::NiAVObject>{};
 		std::lock_guard lk(g_armLock);
-		const bool      on = first && body && first != body;
-		if (g_mirror.first && (!on || first != g_mirror.first || body != g_mirror.body)) {
+		const bool      on = first && body && first.get() != body.get();
+		if (g_mirror.first && (!on || first.get() != g_mirror.first.get() || body.get() != g_mirror.body.get())) {
 			for (auto& i : g_mirror.items) AsNode(i.node->local) = i.local, AsNode(i.node->world) = i.world;
 			if (g_mirror.switched) Switch(g_mirror.first.get(), false);
 			REX::INFO("mirror: off, switched on {} times, copied {} times", g_mirror.switched, g_mirror.copied);
