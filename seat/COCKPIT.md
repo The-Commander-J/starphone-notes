@@ -43,3 +43,6 @@ am Ich-Modell weg, das führte beim Zeichnen zum Absturz (Absturzbericht vom 02.
 den Körper in der Ich-Ansicht zeigt: dessen zweites Skelett hängt an der Figur, und sein linker Arm wird auf den geführten gelegt (Darstellung 1). Sonst
 gilt Darstellung 2: das Ich-Modell, sein rechter Arm in die Schulter geschrumpft. 3 ist der Stand von 0.6.20. Tiefenunschärfe: `fFirstPersonDOFStrength`
 (Aus 1) oder `bDepthOfFieldEnable:Display` (Aus 2), beides zum Ausprobieren. Die Auswahl wird noch nicht behalten.
+
+Keine Abhängigkeit (Vorgabe des Commanders, 02.01.2027): Das Mod muss ohne Körper-Mod genauso funktionieren. Darstellung 1 ist nur ein Zusatz, wenn ein sichtbarer
+Körper gefunden wird. Fehlt er, gilt ohne Zutun Darstellung 2 mit Starfields eigenem Ich-Modell. Beides ist vor einer Veröffentlichung zu testen.
