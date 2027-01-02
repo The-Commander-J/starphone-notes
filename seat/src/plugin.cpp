@@ -741,13 +741,65 @@ namespace
 			RE::NiAVObject* node = nullptr;
 			RE::NiAVObject* from = nullptr;  // the body's bone of the same name
 			Node            local{}, world{};  // as they were
+			bool            right = false;  // the right arm
 		};
 		RE::NiPointer<RE::NiAVObject> first, body;
 		std::vector<Item>             items;
 		int                           switched = 0;  // how often it had to be switched on
 		std::uint32_t                 copied = 0;
+		std::uint16_t                 marks = 0x1008;  // the layer's, as the game sets them
 	};
 	Mirror g_mirror;  // g_armLock
+
+	// The renderer draws the 1st-person model with a view and a depth of its own. What belongs to that is marked on each
+	// geometry and on each fade node (0x0008 the layer and its field of view, 0x1000 its depth), not in the scene graph, so
+	// hanging the phone on the model is not enough. Found in OSF Animation (ozooma10, GPL-3.0), which does it for its props.
+	RE::NiAVObject* AsKind(RE::NiAVObject* a_obj, int a_slot)  // NiObject's casts: 3 a node, 7 a fade node, 9 a geometry
+	{
+		using fn_t = RE::NiAVObject* (*)(RE::NiAVObject*);
+		return reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_obj))[a_slot])(a_obj);
+	}
+
+	void MarkFirstPerson(RE::NiAVObject* a_top, std::uint16_t a_marks, const char* a_what)
+	{
+		using fn_t = void (*)(RE::NiAVObject*, std::uint16_t, bool);
+		static const auto markGeometry = reinterpret_cast<fn_t>(REL::ID(147296).address());
+		static const auto markFade = reinterpret_cast<fn_t>(REL::ID(126965).address());
+		int               geometries = 0, fades = 0;
+		const auto        walk = [&](auto&& a_self, RE::NiAVObject* a_obj, int a_depth) -> void {
+			if (auto* geometry = AsKind(a_obj, 9)) {
+				markGeometry(geometry, 0x0008, (a_marks & 0x0008) != 0);
+				markGeometry(geometry, 0x1000, (a_marks & 0x1000) != 0);
+				++geometries;
+				return;
+			}
+			if (auto* fade = AsKind(a_obj, 7)) {
+				markFade(fade, 0x0008, (a_marks & 0x0008) != 0);
+				markFade(fade, 0x1000, (a_marks & 0x1000) != 0);
+				++fades;
+			}
+			if (!AsKind(a_obj, 3) || a_depth > 16) return;
+			std::uint16_t count = 0;
+			auto* const*  kids = Children(a_obj, count);
+			for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
+				if (kids[i]) a_self(a_self, kids[i], a_depth + 1);
+			}
+		};
+		walk(walk, a_top, 0);
+		REX::INFO("cockpit: layer marks {:04X} on the {}, {} geometries and {} fade nodes", a_marks, a_what, geometries, fades);
+	}
+
+	// With the 1st-person marks the arm covers the chest, its hoses and the stick, which belong to the body and the cockpit.
+	// Without them all of it is in one depth. Which of the two marks does what is not known, so the page has all ways to try.
+	struct Way
+	{
+		std::uint16_t marks;
+		bool          right;  // the 1st-person model's right arm is drawn as well, over the body's own
+	};
+	constexpr std::uint16_t kBothMarks = 0x1008;
+	constexpr Way           kWays[] = { { 0, false }, { 0x0008, false }, { 0x1000, false }, { kBothMarks, false }, { kBothMarks, true } };
+	std::atomic_int         g_way{ 0 };
+	std::atomic_bool        g_sharp{ true };  // no depth of field while the phone is out in the cockpit
 
 	void Switch(RE::NiAVObject* a_obj, bool a_on)
 	{
@@ -783,13 +835,24 @@ namespace
 
 	void CopyBody()  // g_armLock held
 	{
+		const bool  hide = !kWays[g_way].right;
+		const Mirror::Item* shoulder = nullptr;  // the right upper arm: parents come first
 		for (auto& i : g_mirror.items) {
 			auto* parent = static_cast<RE::NiAVObject*>(i.node->parent);
 			if (!parent) continue;
+			if (hide && i.right) {  // the whole arm shrinks into the shoulder; the body has its own
+				if (!shoulder) shoulder = &i;
+				Node world = AsNode((shoulder->from ? shoulder->from : shoulder->node)->world);
+				world.scale = 0.001F;
+				AsNode(i.node->world) = world;
+				AsNode(i.node->local) = Pose::LocalOf(AsNode(parent->world), world);
+				continue;
+			}
 			if (i.from) {
 				AsNode(i.node->world) = AsNode(i.from->world);
 				AsNode(i.node->local) = Pose::LocalOf(AsNode(parent->world), AsNode(i.from->world));
 			} else {
+				if (i.right) AsNode(i.node->local) = i.local;  // it may have been shrunk
 				Pose::ComposeWorld(AsNode(parent->world), AsNode(i.node->local), AsNode(i.node->world));
 			}
 		}
@@ -806,6 +869,7 @@ namespace
 		if (g_mirror.first && (!on || first.get() != g_mirror.first.get() || body.get() != g_mirror.body.get())) {
 			for (auto& i : g_mirror.items) AsNode(i.node->local) = i.local, AsNode(i.node->world) = i.world;
 			if (g_mirror.switched) Switch(g_mirror.first.get(), false);
+			if (g_mirror.marks != kBothMarks) MarkFirstPerson(g_mirror.first.get(), kBothMarks, "1st-person model");
 			REX::INFO("mirror: off, switched on {} times, copied {} times", g_mirror.switched, g_mirror.copied);
 			g_mirror = {};
 		}
@@ -835,11 +899,15 @@ namespace
 			for (auto* n : ours) {
 				const auto f = std::ranges::find_if(theirs, [&](auto* o) { return std::strcmp(NameOf(o), NameOf(n)) == 0; });
 				g_mirror.items.push_back({ n, f == theirs.end() ? nullptr : *f, AsNode(n->local), AsNode(n->world) });
+				for (const RE::NiAVObject* up = n; up && up != first.get(); up = static_cast<const RE::NiAVObject*>(up->parent)) {
+					if (std::strcmp(NameOf(const_cast<RE::NiAVObject*>(up)), "R_Biceps") == 0) g_mirror.items.back().right = true;
+				}
 				same += f != theirs.end();
 			}
 			g_mirror.first = first;
 			g_mirror.body = body;
-			REX::INFO("mirror: {} bones of the 1st-person model, {} of the body, {} the same", ours.size(), theirs.size(), same);
+			REX::INFO("mirror: {} bones of the 1st-person model, {} of the body, {} the same, {} in the right arm", ours.size(), theirs.size(), same,
+				std::ranges::count_if(g_mirror.items, [](const auto& i) { return i.right; }));
 			REX::INFO("mirror: 1st person {}", PartsOf(first.get()));
 			REX::INFO("mirror: body {}", PartsOf(body.get()));
 			CopyBody();
@@ -847,6 +915,10 @@ namespace
 		if (first->flags & 1) {
 			Switch(first.get(), true);
 			if (++g_mirror.switched <= 3) REX::INFO("mirror: switched on, now {:X}", first->flags);
+		}
+		if (const auto marks = kWays[g_way].marks; marks != g_mirror.marks) {
+			MarkFirstPerson(first.get(), marks, "1st-person model");
+			g_mirror.marks = marks;
 		}
 	}
 
@@ -1284,6 +1356,10 @@ namespace
 			p += R"j({"choice":["Automatisch (Standard)","Immer","Aus"],"label":"Haltung anwenden","to":"mode:{i}","tabs":true,"selected":)j" +
 			     std::to_string(int(g_mode)) + "},";
 		}
+		if (g_inShip) {
+			p += R"j({"choice":["1","2","3","4","5"],"label":"Arm: Darstellung","to":"way:{i}","tabs":true,"selected":)j" + std::to_string(g_way.load()) + "},";
+			p += std::string(R"j({"choice":["Aus","Unverändert"],"label":"Tiefenunschärfe","to":"sharp:{i}","tabs":true,"selected":)j") + (g_sharp ? "0" : "1") + "},";
+		}
 		int changed = g_inShip ? 0 : (g_mode != Mode::kAuto) + !g_hideRight;
 		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
 		for (int i : { kEyes, 0, 1, 2, 3, 4, 5, kHand, kHand + 1, kHand + 2, kHand + 3 }) {
@@ -1418,6 +1494,12 @@ namespace
 			} else if (target.starts_with("right:")) {
 				g_hideRight = std::atoi(target.c_str() + 6) == 0;
 				g_saveAt = Clock::now() + 1s;
+			} else if (target.starts_with("way:")) {  // not kept: only for finding the right one
+				g_way = std::clamp(std::atoi(target.c_str() + 4), 0, int(std::size(kWays)) - 1);
+				REX::INFO("app: way {} of drawing the arm", g_way + 1);
+			} else if (target.starts_with("sharp:")) {
+				g_sharp = std::atoi(target.c_str() + 6) == 0;
+				REX::INFO("app: depth of field {}", g_sharp ? "off" : "left");
 			} else if (target.starts_with("mode:")) {
 				g_mode = Mode(std::clamp(std::atoi(target.c_str() + 5), 0, 2));
 				g_saveAt = Clock::now() + 1s;
@@ -1628,6 +1710,7 @@ namespace
 			g_mirror.items.clear();
 			g_mirror.switched = 0;
 			g_mirror.copied = 0;
+			g_mirror.marks = kBothMarks;
 		}
 		std::lock_guard lk(g_heldLock);
 		new (&g_held) RE::NiPointer<RE::NiAVObject>();
@@ -1781,44 +1864,6 @@ namespace
 		g_grip = std::move(g);
 	}
 
-	// The renderer draws the 1st-person model with a view and a depth of its own. What belongs to that is marked on each
-	// geometry and on each fade node (0x0008 the layer and its field of view, 0x1000 its depth), not in the scene graph, so
-	// hanging the phone on the model is not enough. Found in OSF Animation (ozooma10, GPL-3.0), which does it for its props.
-	RE::NiAVObject* AsKind(RE::NiAVObject* a_obj, int a_slot)  // NiObject's casts: 3 a node, 7 a fade node, 9 a geometry
-	{
-		using fn_t = RE::NiAVObject* (*)(RE::NiAVObject*);
-		return reinterpret_cast<fn_t>((*reinterpret_cast<void***>(a_obj))[a_slot])(a_obj);
-	}
-
-	void MarkFirstPerson(RE::NiAVObject* a_top, bool a_on)
-	{
-		using fn_t = void (*)(RE::NiAVObject*, std::uint16_t, bool);
-		static const auto markGeometry = reinterpret_cast<fn_t>(REL::ID(147296).address());
-		static const auto markFade = reinterpret_cast<fn_t>(REL::ID(126965).address());
-		int               geometries = 0, fades = 0;
-		const auto        walk = [&](auto&& a_self, RE::NiAVObject* a_obj, int a_depth) -> void {
-			if (auto* geometry = AsKind(a_obj, 9)) {
-				markGeometry(geometry, 0x0008, a_on);
-				markGeometry(geometry, 0x1000, a_on);
-				++geometries;
-				return;
-			}
-			if (auto* fade = AsKind(a_obj, 7)) {
-				markFade(fade, 0x0008, a_on);
-				markFade(fade, 0x1000, a_on);
-				++fades;
-			}
-			if (!AsKind(a_obj, 3) || a_depth > 16) return;
-			std::uint16_t count = 0;
-			auto* const*  kids = Children(a_obj, count);
-			for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
-				if (kids[i]) a_self(a_self, kids[i], a_depth + 1);
-			}
-		};
-		walk(walk, a_top, 0);
-		REX::INFO("cockpit: 1st-person layer {} for {} geometries and {} fade nodes", a_on ? "on" : "off", geometries, fades);
-	}
-
 	// What was hung on a model later is made known to its renderer side.
 	void RegisterParts(RE::NiAVObject* a_scene)
 	{
@@ -1831,6 +1876,39 @@ namespace
 			}
 		}
 		REX::INFO("cockpit: nothing to register with");
+	}
+
+	// The 1st-person view has a depth of field of its own: off while the phone is out, then as it was.
+	void SharpTick(bool a_on)
+	{
+		static RE::Setting* setting = nullptr;
+		static bool         looked = false, off = false;
+		static float        was = 0;
+		if (a_on == off) return;
+		if (!looked) {
+			looked = true;
+			if (auto* all = RE::GameSettingCollection::GetSingleton()) setting = all->GetSetting("fFirstPersonDOFStrength");
+			if (setting && (!setting->Is<float>() || std::strcmp(setting->GetKey().data(), "fFirstPersonDOFStrength") != 0)) setting = nullptr;
+			REX::INFO("focus: fFirstPersonDOFStrength is {}", setting ? std::to_string(setting->GetValue<float>(-1.0F)) : "not there");
+			// the names of what else there is, for the log
+			const auto list = [](const char* a_name, auto* a_all) {
+				if (!a_all) return;
+				std::string names;
+				for (auto* one : a_all->settings) {
+					if (!one) continue;
+					const std::string key(one->GetKey());
+					if (key.find("DOF") != std::string::npos || key.find("epthOf") != std::string::npos || key.find("epthof") != std::string::npos) names += " " + key;
+				}
+				REX::INFO("focus: {}:{}", a_name, names.empty() ? " none" : names);
+			};
+			list("settings", static_cast<RE::INISettingCollection*>(RE::INISettingCollection::GetSingleton()));
+			list("preferences", static_cast<RE::INISettingCollection*>(RE::INIPrefSettingCollection::GetSingleton()));
+		}
+		off = a_on;
+		if (!setting) return;
+		if (a_on) was = setting->GetValue<float>(0.0F);
+		setting->SetValue(a_on ? 0.0F : was);
+		REX::INFO("focus: strength {} -> {}", a_on ? was : 0.0F, a_on ? 0.0F : was);
 	}
 
 	void HoldTick(float a_dt)
@@ -1867,12 +1945,18 @@ namespace
 			return;
 		}
 		g_shown = shown * shown * (3.0F - 2.0F * shown);
-		const bool fresh = g_held->parent != scene;
+		const bool          fresh = g_held->parent != scene;
+		const std::uint16_t marks = drawn1st ? kWays[g_way].marks : std::uint16_t(0);
+		static std::uint16_t has = 0;
 		if (fresh && g_held->parent) Detach(g_held.get());
 		if (fresh) {
 			AttachTo(scene, g_held.get());
 			REX::INFO("cockpit: the phone hangs on the {}: {}", drawn1st ? "1st-person model" : "body", PartsOf(g_held.get()));
-			MarkFirstPerson(g_held.get(), bool(drawn1st));
+		}
+		const bool marked = fresh || marks != has;
+		if (marked) {
+			MarkFirstPerson(g_held.get(), marks, "phone");
+			has = marks;
 		}
 		Vec picture{};
 		if (!fresh && RenderedEye(picture)) {
@@ -1880,10 +1964,8 @@ namespace
 			g_lag = std::max(g_lag.load(), std::sqrt(Pose::Dot(off, off)));
 		}
 		lk.unlock();
-		if (fresh) {
-			PlaceHeld();
-			if (drawn1st) RegisterParts(scene);
-		}
+		if (fresh) PlaceHeld();
+		if (marked && drawn1st) RegisterParts(scene);
 		next -= a_dt;
 		if (fresh || next <= 0.0F) {
 			next = 3.0F;
@@ -2492,6 +2574,7 @@ namespace
 				led = g_phoneHeld && g_grip.have;
 			}
 			MirrorTick(led && g_now.Cockpit());
+			SharpTick(g_sharp && g_byUs && g_now.Cockpit());
 		}
 		const bool hand = out && !held && !g_now.Cockpit();  // for a moment after it was put away in the cockpit it still counts as out
 		GripTick(dt, hand && g_now.camera == int(RE::CameraState::kFirstPerson) && !g_now.Seated() && !g_now.menu);

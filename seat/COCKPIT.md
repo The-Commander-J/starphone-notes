@@ -11,7 +11,7 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.20
+## Stand 0.6.21
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
@@ -37,3 +37,8 @@ App „Sitzhaltung“ einstellbar (nur im Pilotensitz). Das Ich-Modell zeichnet 
 anderen, gleich wie weit es weg ist (gefunden vom Commander, 0.6.18). Das StarPhone hängt deshalb ab 0.6.19 am Ich-Modell, sobald es eingeschaltet ist. Das allein
 reichte nicht: die Ebene steht an jedem Zeichenteil selbst. Ab 0.6.20 bekommt das StarPhone dieselbe Kennzeichnung (0x0008 und 0x1000, gefunden in
 OSF Animation von ozooma10, GPL-3.0).
+
+Mit dieser Kennzeichnung liegt das Ich-Modell aber auch über Torso, Schläuchen und Steuerknüppel der Figur (gefunden vom Commander, 0.6.20). Ab 0.6.21 wird sie
+deshalb am Ich-Modell und am StarPhone weggenommen, solange es draußen ist, und der rechte Arm des Ich-Modells in die Schulter geschrumpft: die Figur hat ihren
+eigenen. In der App „Sitzhaltung“ stehen dafür zum Ausprobieren fünf Darstellungen (1 ohne Kennzeichnung, 2 nur 0x0008, 3 nur 0x1000, 4 beide, 5 wie 0.6.20 mit
+rechtem Arm) und die Tiefenunschärfe (`fFirstPersonDOFStrength`), die solange aus ist. Beides wird noch nicht behalten.
