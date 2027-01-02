@@ -803,6 +803,8 @@ namespace
 	std::atomic_int         g_way{ 0 };
 	std::atomic_int         g_sharp{ 0 };  // depth of field while the phone is out in the cockpit: 0 as it is, 1 and 2 two ways off
 
+	std::string PartsOf(RE::NiAVObject* a_top);
+
 	// the seen body's left arm, put onto the posed one
 	struct Seen
 	{
