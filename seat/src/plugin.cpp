@@ -248,7 +248,7 @@ namespace
 	Update3D_t                    g_update3DOrig = nullptr;
 	void                          LowerCamera();
 	void                          PlaceHeld();
-	void                          CopySeenNow();  // after whoever else moves it in this frame
+	void                          CheckOwn();  // after the camera
 	std::mutex                    g_rootLock;
 	RE::NiPointer<RE::NiAVObject> g_root;
 	std::atomic_uint32_t          g_rootUpdates{ 0 };
@@ -385,7 +385,7 @@ namespace
 		const auto r = g_stateOrig(a_1, a_2, a_3, a_4);
 		LowerCamera();
 		PlaceHeld();
-		CopySeenNow();
+		CheckOwn();
 		return r;
 	}
 
@@ -791,46 +791,18 @@ namespace
 	}
 
 	// The 1st-person model is always drawn over the body and the cockpit. Taking its marks away while it is live ended in an
-	// access violation in the renderer (0.6.21, index -1 in a pass), so they stay as they are. Mods that show the body in the
-	// 1st-person view hang a second skeleton on the player's: that one is drawn in the cockpit's own depth.
+	// access violation in the renderer (0.6.21, index -1 in a pass), so they stay as they are. The player's body is to be
+	// seen in the cockpit without any other mod (the player says so, and its right hand is at the stick in the pictures),
+	// so its own left arm is tried first, with the 1st-person model left off.
 	struct Way
 	{
-		bool seen;   // lead the arm of the body that is to be seen; without one it is the 1st-person model's
-		bool right;  // the 1st-person model's right arm is drawn as well, over the body's own
+		bool own;    // the body's own arm alone
+		bool again;  // put on once more after the camera, and its meshes updated
 	};
-	constexpr Way           kWays[] = { { true, false }, { false, false }, { false, true } };
+	constexpr Way           kWays[] = { { true, false }, { true, true }, { false, false } };
 	constexpr std::uint16_t kBothMarks = 0x1008;
 	std::atomic_int         g_way{ 0 };
-	std::atomic_int         g_sharp{ 0 };  // depth of field while the phone is out in the cockpit: 0 as it is, 1 and 2 two ways off
-
-	std::string PartsOf(RE::NiAVObject* a_top);
-
-	// the seen body's left arm, put onto the posed one
-	struct Seen
-	{
-		RE::NiPointer<RE::NiAVObject> body, top;
-		std::vector<Mirror::Item>     items;
-		std::uint32_t                 copied = 0;
-	};
-	Seen g_seen;  // g_armLock
-
-	void CopySeen()  // g_armLock held
-	{
-		for (auto& i : g_seen.items) {
-			auto* parent = static_cast<RE::NiAVObject*>(i.node->parent);
-			if (!parent) continue;
-			AsNode(i.node->world) = AsNode(i.from->world);
-			AsNode(i.node->local) = Pose::LocalOf(AsNode(parent->world), AsNode(i.from->world));
-		}
-		if (!g_seen.items.empty()) ++g_seen.copied;
-	}
-
-	void CopySeenNow()
-	{
-		if (g_worldGone) return;
-		std::lock_guard lk(g_armLock);
-		CopySeen();
-	}
+	std::atomic_int         g_sharp{ 0 };  // depth of field while the phone is out in the cockpit: 0 as it is, 1 off
 
 	// every node below, parents first
 	void NodesBelow(RE::NiAVObject* a_top, std::vector<RE::NiAVObject*>& a_out, int a_depth = 0)
@@ -844,53 +816,95 @@ namespace
 		}
 	}
 
-	// from the task; true: there is such a body and its arm is led
-	bool SeenTick(bool a_on)
+	// what there is to draw, for the log: (h) hidden, by itself or by what it hangs on
+	void LogMeshes(const char* a_what, RE::NiAVObject* a_top)
 	{
-		const auto          body = a_on ? Body3D() : RE::NiPointer<RE::NiAVObject>{};
-		std::lock_guard     lk(g_armLock);
-		RE::NiAVObject*     top = nullptr;
-		std::uint16_t       count = 0;
-		auto* const*        kids = body ? Children(body.get(), count) : nullptr;
+		std::string s;
+		int         n = 0;
+		const auto  walk = [&](auto&& a_self, RE::NiAVObject* a_obj, bool a_hidden, int a_depth) -> void {
+			a_hidden = a_hidden || (a_obj != a_top && (a_obj->flags & 1));
+			if (AsKind(a_obj, 9)) {
+				if (++n <= 60) s += std::format(" | {}{}", NameOf(a_obj), a_hidden ? " (h)" : "");
+				return;
+			}
+			if (!AsKind(a_obj, 3) || a_depth > 40) return;
+			std::uint16_t count = 0;
+			auto* const*  kids = Children(a_obj, count);
+			for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
+				if (kids[i]) a_self(a_self, kids[i], a_hidden, a_depth + 1);
+			}
+		};
+		walk(walk, a_top, false, 0);
+		REX::INFO("meshes: {} has {}{}", a_what, n, s);
+	}
+
+	void UpdateWorlds(RE::NiAVObject* a_obj);
+
+	// the body's own left arm, as it was posed in this frame
+	struct Own
+	{
+		struct Item
+		{
+			RE::NiAVObject* node = nullptr;
+			Node            local{}, world{};
+		};
+		RE::NiPointer<RE::NiAVObject> body;
+		std::vector<Item>             items;
+		bool                          posed = false;
+		float                         moved = 0;  // how far someone else had moved it until the camera was done
+		std::uint32_t                 taken = 0, put = 0;
+	};
+	Own g_own;  // g_armLock
+
+	void TakeOwn()  // g_armLock held
+	{
+		for (auto& i : g_own.items) i.local = AsNode(i.node->local), i.world = AsNode(i.node->world);
+		g_own.posed = !g_own.items.empty();
+		++g_own.taken;
+	}
+
+	void CheckOwn()
+	{
+		if (g_worldGone) return;
+		std::unique_lock lk(g_armLock);
+		if (!g_own.posed || !g_own.body) return;
+		for (const auto& i : g_own.items) {
+			const Vec off = Pose::Sub(Pose::TransOf(AsNode(i.node->world)), Pose::TransOf(i.world));
+			g_own.moved = std::max(g_own.moved, std::sqrt(Pose::Dot(off, off)));
+		}
+		if (!kWays[g_way].again) return;
+		for (const auto& i : g_own.items) AsNode(i.node->local) = i.local, AsNode(i.node->world) = i.world;
+		++g_own.put;
+		const auto body = g_own.body;
+		lk.unlock();
+		std::uint16_t count = 0;
+		auto* const*  kids = Children(body.get(), count);
 		for (std::uint16_t i = 0; kids && i < count && i < 256; ++i) {
-			if (kids[i] && std::strcmp(NameOf(kids[i]), "HumanExportRoot") == 0 && AsKind(kids[i], 3)) top = kids[i];
+			if (kids[i] && !(kids[i]->flags & 1) && std::strcmp(NameOf(kids[i]), "ExportScene") == 0) UpdateWorlds(kids[i]);
 		}
-		if (g_seen.top && (g_seen.top.get() != top || g_seen.body.get() != body.get())) {
-			for (auto& i : g_seen.items) AsNode(i.node->local) = i.local, AsNode(i.node->world) = i.world;
-			REX::INFO("seen body: let go, arm put on {} times", g_seen.copied);
-			g_seen = {};
+	}
+
+	void OwnTick(bool a_on)  // from the task
+	{
+		const auto      first = a_on ? FirstPerson3D() : RE::NiPointer<RE::NiAVObject>{};
+		const auto      body = a_on ? Body3D() : RE::NiPointer<RE::NiAVObject>{};
+		std::lock_guard lk(g_armLock);
+		if (g_own.body && g_own.body.get() != body.get()) {
+			REX::INFO("own arm: let go, posed {} times, put on again {} times, moved by others by {:.4f} at most", g_own.taken, g_own.put, g_own.moved);
+			g_own = {};
 		}
-		if (top && !g_seen.top) {
-			g_seen.top = RE::NiPointer<RE::NiAVObject>(top);
-			g_seen.body = body;
-			std::vector<RE::NiAVObject*> ours, theirs;
-			NodesBelow(top, ours);
-			for (std::uint16_t i = 0; i < count && i < 256; ++i) {
-				if (kids[i] && kids[i] != top && AsKind(kids[i], 3)) NodesBelow(kids[i], theirs);
-			}
-			const auto named = [](const std::vector<RE::NiAVObject*>& a_all, const char* a_name) -> RE::NiAVObject* {
-				const auto f = std::ranges::find_if(a_all, [&](auto* n) { return std::strcmp(NameOf(n), a_name) == 0; });
-				return f == a_all.end() ? nullptr : *f;
-			};
-			auto* const arm = named(ours, "L_Clavicle");
-			for (auto* n : ours) {
-				bool left = false;
-				for (const RE::NiAVObject* up = n; up && up != top; up = static_cast<const RE::NiAVObject*>(up->parent)) left = left || up == arm;
-				auto* const from = left ? named(theirs, NameOf(n)) : nullptr;
-				if (from) g_seen.items.push_back({ n, from, AsNode(n->local), AsNode(n->world) });
-			}
-			REX::INFO("seen body: {} nodes, {} of the left arm led, component {}, {}", ours.size(), g_seen.items.size(), ComponentOf(top) != 0, PartsOf(top));
-			for (const char* name : { "L_Clavicle", "L_Biceps", "L_Wrist", "R_Wrist", "C_Head" }) {
-				auto* const a = named(ours, name);
-				auto* const b = named(theirs, name);
-				if (a && b) REX::INFO("seen body:   {} at {:.3f} {:.3f} {:.3f} scale {:.3f}, the other at {:.3f} {:.3f} {:.3f}", name, a->world.translate.x, a->world.translate.y, a->world.translate.z, a->world.scale,
-					b->world.translate.x, b->world.translate.y, b->world.translate.z);
-			}
-			std::string names;
-			for (std::size_t i = 0; i < ours.size() && i < 60; ++i) names += std::string(" ") + NameOf(ours[i]);
-			REX::INFO("seen body: nodes{}", names);
+		if (!body || g_own.body) return;
+		auto* const arm = FindByName(body.get(), "L_Clavicle");
+		if (!arm) return;
+		std::vector<RE::NiAVObject*> nodes{ arm };
+		NodesBelow(arm, nodes);
+		g_own.body = body;
+		for (auto* n : nodes) {
+			if (std::strcmp(NameOf(n), kRootName) != 0) g_own.items.push_back({ n, AsNode(n->local), AsNode(n->world) });
 		}
-		return !g_seen.items.empty();
+		REX::INFO("own arm: {} nodes", g_own.items.size());
+		LogMeshes("the body", body.get());
+		if (first) LogMeshes("the 1st-person model", first.get());
 	}
 
 	void Switch(RE::NiAVObject* a_obj, bool a_on)
@@ -927,12 +941,11 @@ namespace
 
 	void CopyBody()  // g_armLock held
 	{
-		const bool  hide = !kWays[g_way].right;
 		const Mirror::Item* shoulder = nullptr;  // the right upper arm: parents come first
 		for (auto& i : g_mirror.items) {
 			auto* parent = static_cast<RE::NiAVObject*>(i.node->parent);
 			if (!parent) continue;
-			if (hide && i.right) {  // the whole arm shrinks into the shoulder; the body has its own
+			if (i.right) {  // the whole arm shrinks into the shoulder; the body has its own
 				if (!shoulder) shoulder = &i;
 				Node world = AsNode((shoulder->from ? shoulder->from : shoulder->node)->world);
 				world.scale = 0.001F;
@@ -1101,7 +1114,7 @@ namespace
 			a_arm.ours = false;
 		}
 		if (g_mirror.body && g_mirror.body.get() == a_arm.top) CopyBody();
-		if (g_seen.body && g_seen.body.get() == a_arm.top) CopySeen();
+		if (g_own.body && g_own.body.get() == a_arm.top) TakeOwn();
 		if (auto* phone = PhoneOn(a_arm.holder)) {
 			Node world{};
 			Pose::ComposeWorld(AsNode(a_arm.holder->world), AsNode(phone->local), world);
@@ -1446,7 +1459,7 @@ namespace
 		}
 		if (g_inShip) {
 			p += R"j({"choice":["1","2","3"],"label":"Arm: Darstellung","to":"way:{i}","tabs":true,"selected":)j" + std::to_string(g_way.load()) + "},";
-			p += R"j({"choice":["Unverändert","Aus 1","Aus 2"],"label":"Tiefenunschärfe","to":"sharp:{i}","tabs":true,"selected":)j" + std::to_string(g_sharp.load()) + "},";
+			p += R"j({"choice":["Unverändert","Aus"],"label":"Tiefenunschärfe","to":"sharp:{i}","tabs":true,"selected":)j" + std::to_string(g_sharp.load()) + "},";
 		}
 		int changed = g_inShip ? 0 : (g_mode != Mode::kAuto) + !g_hideRight;
 		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
@@ -1586,7 +1599,7 @@ namespace
 				g_way = std::clamp(std::atoi(target.c_str() + 4), 0, int(std::size(kWays)) - 1);
 				REX::INFO("app: way {} of drawing the arm", g_way + 1);
 			} else if (target.starts_with("sharp:")) {
-				g_sharp = std::clamp(std::atoi(target.c_str() + 6), 0, 2);
+				g_sharp = std::clamp(std::atoi(target.c_str() + 6), 0, 1);
 				REX::INFO("app: depth of field way {}", g_sharp.load());
 			} else if (target.starts_with("mode:")) {
 				g_mode = Mode(std::clamp(std::atoi(target.c_str() + 5), 0, 2));
@@ -1798,10 +1811,9 @@ namespace
 			g_mirror.items.clear();
 			g_mirror.switched = 0;
 			g_mirror.copied = 0;
-			new (&g_seen.body) RE::NiPointer<RE::NiAVObject>();
-			new (&g_seen.top) RE::NiPointer<RE::NiAVObject>();
-			g_seen.items.clear();
-			g_seen.copied = 0;
+			new (&g_own.body) RE::NiPointer<RE::NiAVObject>();
+			g_own.items.clear();
+			g_own.posed = false;
 		}
 		std::lock_guard lk(g_heldLock);
 		new (&g_held) RE::NiPointer<RE::NiAVObject>();
@@ -1969,33 +1981,36 @@ namespace
 		REX::INFO("cockpit: nothing to register with");
 	}
 
-	// Depth of field while the phone is out: 1 the 1st-person view's own strength, 2 the one from Starfield's display
-	// settings (both names from the log of 0.6.21). Put back as it was afterwards.
+	// No depth of field while the phone is out. fFirstPersonDOFStrength and bDepthOfFieldEnable did nothing (0.6.22), so it
+	// is taken out of Starfield's image spaces, and put back afterwards.
 	void SharpTick(int a_way)
 	{
-		static int   now = 0;
-		static float strength = 0;
-		static bool  enabled = false;
-		if (a_way == now) return;
-		const auto set = [](int a_which, bool a_off) {
-			if (a_which == 1) {
-				auto* all = RE::GameSettingCollection::GetSingleton();
-				auto* one = all ? all->GetSetting("fFirstPersonDOFStrength") : nullptr;
-				if (!one || !one->Is<float>()) return;
-				if (a_off) strength = one->GetValue<float>(0.0F);
-				one->SetValue(a_off ? 0.0F : strength);
-			} else if (a_which == 2) {
-				auto* all = RE::INIPrefSettingCollection::GetSingleton();
-				auto* one = all ? all->GetSetting("bDepthOfFieldEnable:Display") : nullptr;
-				if (!one || !one->Is<bool>()) return;
-				if (a_off) enabled = one->GetValue<bool>(false);
-				one->SetValue(a_off ? false : enabled);
-			}
-			REX::INFO("focus: way {} {}, strength was {}, enabled was {}", a_which, a_off ? "off" : "back", strength, enabled);
-		};
-		set(now, false);
-		now = a_way;
-		set(now, true);
+		static bool                                          off = false;
+		static std::vector<std::pair<RE::TESImageSpace*, float>> was;
+		if ((a_way != 0) == off) return;
+		off = a_way != 0;
+		if (!off) {
+			for (const auto& [form, value] : was) form->settings.DepthOfField.StrengthValue.value = value;
+			REX::INFO("focus: {} image spaces as they were", was.size());
+			was.clear();
+			return;
+		}
+		auto* all = RE::TESDataHandler::GetSingleton();
+		if (!all) return;
+		std::string some;
+		std::size_t count = 0;
+		for (const auto& one : all->formArrays[std::to_underlying(RE::FormType::kIMGS)].formArray) {
+			if (!one || !one->Is(RE::FormType::kIMGS)) continue;
+			++count;
+			auto* const form = static_cast<RE::TESImageSpace*>(one.get());
+			auto&       dof = form->settings.DepthOfField;
+			const float v = dof.StrengthValue.value;
+			if (!(v > 0.0F && v <= 100.0F) || dof.Mode > 16) continue;  // none, or not what it is thought to be
+			if (was.size() < 12) some += std::format(" {:08X}={:.2f} mode {} near {:.2f} far {:.2f}", form->GetFormID(), v, dof.Mode, dof.NearStartValue.value, dof.FarStartValue.value);
+			was.emplace_back(form, v);
+			dof.StrengthValue.value = 0.0F;
+		}
+		REX::INFO("focus: off in {} of {} image spaces:{}", was.size(), count, some);
 	}
 
 	void HoldTick(float a_dt)
@@ -2661,8 +2676,8 @@ namespace
 				led = g_phoneHeld && g_grip.have;
 			}
 			const bool arm = led && g_now.Cockpit();
-			const bool seen = SeenTick(arm && kWays[g_way].seen);
-			MirrorTick(arm && !seen);
+			OwnTick(arm);
+			MirrorTick(arm && !kWays[g_way].own);
 			SharpTick(g_byUs && g_now.Cockpit() ? g_sharp.load() : 0);
 		}
 		const bool hand = out && !held && !g_now.Cockpit();  // for a moment after it was put away in the cockpit it still counts as out

@@ -11,7 +11,7 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.22
+## Stand 0.6.23
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
@@ -39,10 +39,10 @@ reichte nicht: die Ebene steht an jedem Zeichenteil selbst. Ab 0.6.20 bekommt da
 OSF Animation von ozooma10, GPL-3.0).
 
 Mit dieser Kennzeichnung liegt das Ich-Modell aber auch über Torso, Schläuchen und Steuerknüppel der Figur (gefunden vom Commander, 0.6.20). 0.6.21 nahm sie
-am Ich-Modell weg, das führte beim Zeichnen zum Absturz (Absturzbericht vom 02.01.2027). Ab 0.6.22 bleibt das Ich-Modell deshalb aus, wenn eine Mod
-den Körper in der Ich-Ansicht zeigt: dessen zweites Skelett hängt an der Figur, und sein linker Arm wird auf den geführten gelegt (Darstellung 1). Sonst
-gilt Darstellung 2: das Ich-Modell, sein rechter Arm in die Schulter geschrumpft. 3 ist der Stand von 0.6.20. Tiefenunschärfe: `fFirstPersonDOFStrength`
-(Aus 1) oder `bDepthOfFieldEnable:Display` (Aus 2), beides zum Ausprobieren. Die Auswahl wird noch nicht behalten.
+am Ich-Modell weg, das führte beim Zeichnen zum Absturz (Absturzbericht vom 02.01.2027). Das zweite Skelett
+an der Figur ist leer und führte zu nichts (Protokoll zu 0.6.22). Den Körper sieht man im Cockpit auch ohne Körper-Mod (Commander, 02.01.2027). Ab 0.6.23 wird
+deshalb zuerst dessen eigener linker Arm genommen, das Ich-Modell bleibt aus: Darstellung 1 wie geführt, 2 nach dem Kamerazug noch einmal gesetzt. 3 ist das
+Ich-Modell ohne rechten Arm. Tiefenunschärfe: `fFirstPersonDOFStrength` und `bDepthOfFieldEnable:Display` bewirkten nichts, jetzt über die Image Spaces.
+Die Auswahl wird noch nicht behalten.
 
-Keine Abhängigkeit (Vorgabe des Commanders, 02.01.2027): Das Mod muss ohne Körper-Mod genauso funktionieren. Darstellung 1 ist nur ein Zusatz, wenn ein sichtbarer
-Körper gefunden wird. Fehlt er, gilt ohne Zutun Darstellung 2 mit Starfields eigenem Ich-Modell. Beides ist vor einer Veröffentlichung zu testen.
+Keine Abhängigkeit (Vorgabe des Commanders, 02.01.2027): Das Mod muss ohne Körper-Mod genauso funktionieren. Vor einer Veröffentlichung mit und ohne zu testen.
