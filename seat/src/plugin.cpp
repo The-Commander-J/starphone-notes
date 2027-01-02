@@ -249,6 +249,7 @@ namespace
 	void                          LowerCamera();
 	void                          PlaceHeld();
 	void                          CheckOwn();  // after the camera
+	void                          HoldFocus();
 	std::mutex                    g_rootLock;
 	RE::NiPointer<RE::NiAVObject> g_root;
 	std::atomic_uint32_t          g_rootUpdates{ 0 };
@@ -386,6 +387,7 @@ namespace
 		LowerCamera();
 		PlaceHeld();
 		CheckOwn();
+		HoldFocus();
 		return r;
 	}
 
@@ -423,7 +425,7 @@ namespace
 
 	// The player's settings for the hand, in steps: away (5 mm), right (5 mm), up (5 mm) as the screen is seen, and how far
 	// the elbow is out (5 degrees). At 0 the hand is where it is while standing.
-	std::atomic_int g_handSteps[4]{};
+	std::atomic_int g_handSteps[5]{};
 
 	std::mutex         g_gripLock;
 	Grip               g_grip;
@@ -723,7 +725,7 @@ namespace
 		const auto body = Pose::RotOf(AsNode(a_arm.top->world));
 		const Vec  elbow = Pose::Add(Pose::Add(Pose::Scale(body[0], -std::sin(outward)), Pose::Scale(body[1], -0.1F)), Pose::Scale(body[2], -std::cos(outward)));
 		float      gap = 0;
-		Bones      out = Pose::Reach(a_arm.rest, a_above, wrist, g_grip.wrist, g_grip.fore, elbow, gap);
+		Bones      out = Pose::Reach(a_arm.rest, a_above, wrist, g_grip.wrist, g_grip.fore, elbow, gap, Pose::Scale(body[1], g_handSteps[4] * 0.005F));
 		if (a_weight >= 1.0F) g_reachGap = std::max(g_reachGap.load(), gap);
 		++g_reached;
 		for (int b = 0; b < Pose::kBones; ++b) out[b] = Pose::Blend(a_arm.rest[b], out[b], a_weight);
@@ -799,9 +801,10 @@ namespace
 		bool own;    // the body's own arm alone
 		bool again;  // put on once more after the camera, and its meshes updated
 	};
-	constexpr Way           kWays[] = { { true, false }, { true, true }, { false, false } };
+	constexpr Way           kWay{ true, true };  // found by the player with 0.6.23; the 1st-person model is no longer switched on
 	constexpr std::uint16_t kBothMarks = 0x1008;
-	std::atomic_int         g_way{ 0 };
+	std::atomic_bool        g_hudGone{ true };  // the ship's displays before the eyes go while the phone is out
+	std::atomic_bool        g_hudAway{ false };  // now
 	std::atomic_int         g_sharp{ 0 };  // depth of field while the phone is out in the cockpit: 0 as it is, 1 off
 
 	// every node below, parents first
@@ -872,7 +875,7 @@ namespace
 			const Vec off = Pose::Sub(Pose::TransOf(AsNode(i.node->world)), Pose::TransOf(i.world));
 			g_own.moved = std::max(g_own.moved, std::sqrt(Pose::Dot(off, off)));
 		}
-		if (!kWays[g_way].again) return;
+		if (!kWay.again) return;
 		for (const auto& i : g_own.items) AsNode(i.node->local) = i.local, AsNode(i.node->world) = i.world;
 		++g_own.put;
 		const auto body = g_own.body;
@@ -1406,17 +1409,18 @@ namespace
 		const char* sub;
 		int         down, up;  // steps either way
 	};
-	constexpr int   kLineCount = 11;
+	constexpr int   kLineCount = 12;
 	constexpr int   kHand = 7;  // from here on only in the cockpit
 	constexpr int   kEyes = 6;  // the eyes' height; the lines before it are the arm's
 	constexpr Line  kLines[kLineCount] = { { "Höhe", "runter / hoch", 120, 40 }, { "Seite", "links / rechts", 40, 40 }, { "Abstand", "näher / weiter weg", 40, 40 },
 		 { "Neigung", "nach vorn / nach hinten", 45, 45 }, { "Drehung", "seitlich", 45, 45 }, { "Kippen", "im / gegen den Uhrzeigersinn", 45, 45 }, { "Blickhöhe", "runter / hoch", 30, 30 },
-		 { "Hand: Abstand", "näher / weiter weg", 20, 20 }, { "Hand: Seite", "links / rechts", 20, 20 }, { "Hand: Höhe", "runter / hoch", 20, 20 }, { "Ellbogen", "nach innen / nach außen", 6, 18 } };
+		 { "Hand: Abstand", "näher / weiter weg", 20, 20 }, { "Hand: Seite", "links / rechts", 20, 20 }, { "Hand: Höhe", "runter / hoch", 20, 20 }, { "Ellbogen: Seite", "nach innen / nach außen", 6, 18 },
+		 { "Ellbogen: Tiefe", "zurück / nach vorn", 30, 20 } };
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
 	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
-	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7 };  // the same, in the cockpit
-	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7 };     // the pilot's seat has its own
+	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7, -12 };  // the same, in the cockpit
+	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7, -12 };     // the pilot's seat has its own
 	bool            g_inShip = false;  // which of the two is in use and on the page
 
 	int*       Steps() { return g_inShip ? g_shipSteps : g_seatSteps; }
@@ -1458,12 +1462,12 @@ namespace
 			     std::to_string(int(g_mode)) + "},";
 		}
 		if (g_inShip) {
-			p += R"j({"choice":["1","2","3"],"label":"Arm: Darstellung","to":"way:{i}","tabs":true,"selected":)j" + std::to_string(g_way.load()) + "},";
+			p += std::string(R"j({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Cockpit-Anzeigen","to":"hud:{i}","tabs":true,"selected":)j") + (g_hudGone ? "0" : "1") + "},";
 			p += R"j({"choice":["Unverändert","Aus"],"label":"Tiefenunschärfe","to":"sharp:{i}","tabs":true,"selected":)j" + std::to_string(g_sharp.load()) + "},";
 		}
-		int changed = g_inShip ? 0 : (g_mode != Mode::kAuto) + !g_hideRight;
+		int changed = g_inShip ? !g_hudGone : (g_mode != Mode::kAuto) + !g_hideRight;
 		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
-		for (int i : { kEyes, 0, 1, 2, 3, 4, 5, kHand, kHand + 1, kHand + 2, kHand + 3 }) {
+		for (int i : { kEyes, 0, 1, 2, 3, 4, 5, kHand, kHand + 1, kHand + 2, kHand + 3, kHand + 4 }) {
 			if (!g_inShip && i >= kHand) continue;
 			if (g_inShip && i == kEyes) continue;  // the pilot's eyes stay where they are
 			const int  v = Steps()[i];
@@ -1489,7 +1493,7 @@ namespace
 	{
 		std::lock_guard lk(g_armLock);
 		for (int i = 0; i < kEyes; ++i) g_armSteps[i] = Steps()[i];
-		for (int i = 0; i < 4; ++i) g_handSteps[i] = g_shipSteps[kHand + i];
+		for (int i = 0; i < 5; ++i) g_handSteps[i] = g_shipSteps[kHand + i];
 	}
 
 	// kept by the phone for the character being played
@@ -1502,8 +1506,8 @@ namespace
 		out << "\nright " << int(g_hideRight.load()) << "\ncockpit";
 		for (int i = 0; i < kHand; ++i) out << ' ' << g_shipSteps[i];
 		out << "\nhand2";
-		for (int i = kHand; i < kLineCount; ++i) out << ' ' << g_shipSteps[i];
-		out << '\n';
+		for (int i = kHand; i < kHand + 4; ++i) out << ' ' << g_shipSteps[i];
+		out << "\nelbow " << g_shipSteps[kHand + 4] << "\nhud " << int(g_hudGone.load()) << '\n';
 		std::string steps;
 		for (int v : std::span(g_seatSteps, kHand)) steps += " " + std::to_string(v);
 		std::string cockpit;
@@ -1533,7 +1537,11 @@ namespace
 			bool cockpit = bool(in >> tag) && tag == "cockpit";   // "ship" up to 0.6.12, from another place
 			for (int i = 0; cockpit && i < kHand; ++i) cockpit = bool(in >> ship[i]);
 			bool hand = cockpit && (in >> tag) && tag == "hand2";  // "hand" in 0.6.18, by guess
-			for (int i = kHand; hand && i < kLineCount; ++i) hand = bool(in >> ship[i]);
+			for (int i = kHand; hand && i < kHand + 4; ++i) hand = bool(in >> ship[i]);
+			int  depth = kShipDefaults[kHand + 4], gone = 1;  // neither there before 0.6.24
+			bool more = hand && (in >> tag >> depth) && tag == "elbow" && (in >> tag >> gone) && tag == "hud";
+			g_hudGone = !more || gone != 0;
+			ship[kHand + 4] = more ? depth : kShipDefaults[kHand + 4];
 			for (int i = kHand; i < kLineCount; ++i) ship[i] = hand ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
 			for (int i = 0; i < kHand; ++i) ship[i] = cockpit ? std::clamp(ship[i], -kLines[i].down, kLines[i].up) : kShipDefaults[i];
 			if (good) {
@@ -1595,9 +1603,9 @@ namespace
 			} else if (target.starts_with("right:")) {
 				g_hideRight = std::atoi(target.c_str() + 6) == 0;
 				g_saveAt = Clock::now() + 1s;
-			} else if (target.starts_with("way:")) {  // not kept: only for finding the right one
-				g_way = std::clamp(std::atoi(target.c_str() + 4), 0, int(std::size(kWays)) - 1);
-				REX::INFO("app: way {} of drawing the arm", g_way + 1);
+			} else if (target.starts_with("hud:")) {
+				g_hudGone = std::atoi(target.c_str() + 4) == 0;
+				g_saveAt = Clock::now() + 1s;
 			} else if (target.starts_with("sharp:")) {
 				g_sharp = std::clamp(std::atoi(target.c_str() + 6), 0, 1);
 				REX::INFO("app: depth of field way {}", g_sharp.load());
@@ -1607,6 +1615,7 @@ namespace
 				REX::INFO("app: mode {}", int(g_mode));
 			} else if (target == "reset") {
 				std::copy_n(Defaults(), kLineCount, Steps());
+				if (g_inShip) g_hudGone = true;
 				if (!g_inShip) {  // the pilot's page does not show these
 					g_mode = Mode::kAuto;
 					g_hideRight = true;
@@ -1981,36 +1990,126 @@ namespace
 		REX::INFO("cockpit: nothing to register with");
 	}
 
-	// No depth of field while the phone is out. fFirstPersonDOFStrength and bDepthOfFieldEnable did nothing (0.6.22), so it
-	// is taken out of Starfield's image spaces, and put back afterwards.
+	// No depth of field while the phone is out. fFirstPersonDOFStrength, bDepthOfFieldEnable (0.6.22) and the data
+	// handler's image spaces (0.6.23: it lists none) led nowhere. What the sky has blended for this picture is next.
+	std::atomic_bool g_blur{ false };  // it is to be off
+
+	struct Focus
+	{
+		RE::TESImageSpace::ImageSpaceSettings::DepthOfFieldSettings* at = nullptr;
+		float         was = 0;
+		std::uint32_t again = 0;  // how often it had come back
+	};
+	Focus      g_focus[3];
+	std::mutex g_focusLock;
+
+	void HoldFocus()  // from the task and after the camera
+	{
+		if (!g_blur || g_worldGone) return;
+		std::lock_guard lk(g_focusLock);
+		for (auto& f : g_focus) {
+			if (!f.at || !(f.at->StrengthValue.value > 0.0F)) continue;
+			f.at->StrengthValue.value = 0.0F;
+			++f.again;
+		}
+	}
+
 	void SharpTick(int a_way)
 	{
-		static bool                                          off = false;
-		static std::vector<std::pair<RE::TESImageSpace*, float>> was;
-		if ((a_way != 0) == off) return;
-		off = a_way != 0;
-		if (!off) {
-			for (const auto& [form, value] : was) form->settings.DepthOfField.StrengthValue.value = value;
-			REX::INFO("focus: {} image spaces as they were", was.size());
-			was.clear();
+		const bool on = a_way != 0;
+		if (on != g_blur) {
+			std::lock_guard lk(g_focusLock);
+			auto* const tes = RE::TES::GetSingleton();
+			auto* const sky = tes ? tes->sky : nullptr;
+			if (on) {
+				for (auto& f : g_focus) f = {};
+				if (!sky || !InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(sky)))) {
+					REX::INFO("focus: no sky");
+				} else {
+					g_focus[0].at = &sky->imageSpaceSettings1.DepthOfField;
+					g_focus[1].at = &sky->imageSpaceSettings2.DepthOfField;
+					auto* const weather = sky->currentWeather;
+					auto* const space = weather && weather->Is(RE::FormType::kWTHS) ? weather->imageSpace : nullptr;
+					if (space && space->Is(RE::FormType::kIMGS)) g_focus[2].at = &space->settings.DepthOfField;
+					for (auto& f : g_focus) {
+						if (!f.at) {
+							REX::INFO("focus: none from the weather ({})", weather ? std::format("{:08X}", weather->GetFormID()) : "no weather");
+							continue;
+						}
+						const auto& d = *f.at;
+						f.was = d.StrengthValue.value;
+						REX::INFO("focus: mode {} strength {} near {} to {} opacity {}, far {} to {} opacity {}", d.Mode, f.was, d.NearStartValue.value, d.NearPlaneValue.value, d.NearOpacityValue.value,
+							d.FarStartValue.value, d.FarPlaneValue.value, d.FarOpacityValue.value);
+						if (d.Mode > 16 || !(f.was >= 0.0F && f.was <= 100.0F)) f.at = nullptr;  // not what it is thought to be
+					}
+				}
+			} else {
+				for (auto& f : g_focus) {
+					if (!f.at) continue;
+					REX::INFO("focus: back to {}, had come back {} times", f.was, f.again);
+					if (sky && f.at->StrengthValue.value == 0.0F) f.at->StrengthValue.value = f.was;
+					f = {};
+				}
+			}
+			g_blur = on;
+		}
+		HoldFocus();
+	}
+
+	// ---- the ship's displays before the eyes ----
+	// Their movie may only be touched from the UI's own update; the calls and offsets are StarPhone's (hudcard.cpp, 1.16.244).
+
+	using Advance_t = void (*)(void*, void*, void*);
+	Advance_t g_advanceOrig = nullptr;
+
+	void Advance_Hook(void* a_ui, void* a_2, void* a_3)
+	{
+		g_advanceOrig(a_ui, a_2, a_3);
+		static RE::IMenu*        gone = nullptr;  // the one that was hidden
+		static Clock::time_point next{};
+		const bool               want = g_hudAway;
+		if (!a_ui || (!want && !gone)) return;
+		if (want && gone && Clock::now() < next) return;
+		next = Clock::now() + 250ms;  // it may have been made anew
+		const auto  base = reinterpret_cast<std::uintptr_t>(a_ui);
+		const auto  count = *reinterpret_cast<const std::uint32_t*>(base + 0x430);
+		auto* const menus = *reinterpret_cast<RE::IMenu***>(base + 0x438);
+		RE::IMenu*  hud = nullptr;
+		for (std::uint32_t i = 0; menus && count <= 512 && i < count; ++i) {
+			if (menus[i] && menus[i]->menuName.c_str() && std::strcmp(menus[i]->menuName.c_str(), "SpaceshipHudMenu") == 0) hud = menus[i];
+		}
+		if (!hud || !(hud->menuObj.IsObject() || hud->menuObj.IsDisplayObject())) {
+			gone = nullptr;
 			return;
 		}
-		auto* all = RE::TESDataHandler::GetSingleton();
-		if (!all) return;
-		std::string some;
-		std::size_t count = 0;
-		for (const auto& one : all->formArrays[std::to_underlying(RE::FormType::kIMGS)].formArray) {
-			if (!one || !one->Is(RE::FormType::kIMGS)) continue;
-			++count;
-			auto* const form = static_cast<RE::TESImageSpace*>(one.get());
-			auto&       dof = form->settings.DepthOfField;
-			const float v = dof.StrengthValue.value;
-			if (!(v > 0.0F && v <= 100.0F) || dof.Mode > 16) continue;  // none, or not what it is thought to be
-			if (was.size() < 12) some += std::format(" {:08X}={:.2f} mode {} near {:.2f} far {:.2f}", form->GetFormID(), v, dof.Mode, dof.NearStartValue.value, dof.FarStartValue.value);
-			was.emplace_back(form, v);
-			dof.StrengthValue.value = 0.0F;
+		if (want) {
+			RE::Scaleform::GFx::Value now;
+			const bool seen = hud->menuObj.GetMember("visible", &now) && now.IsBoolean() && now.GetBoolean();
+			if (!seen) return;  // already so, by us or by another
+			const bool ok = hud->menuObj.SetMember("visible", RE::Scaleform::GFx::Value(false));
+			if (gone != hud) REX::INFO("hud: hidden, {}", ok);
+			gone = hud;
+		} else {
+			const bool ok = gone != hud || hud->menuObj.SetMember("visible", RE::Scaleform::GFx::Value(true));
+			REX::INFO("hud: back, {}", ok);
+			gone = nullptr;
 		}
-		REX::INFO("focus: off in {} of {} image spaces:{}", was.size(), count, some);
+	}
+
+	void HookDisplays()
+	{
+		const auto               base = REL::ID(99438).address();
+		constexpr std::ptrdiff_t calls[] = { 0x228, 0x2A1 };
+		for (const auto at : calls) {
+			if (*reinterpret_cast<const std::uint8_t*>(base + at) != 0xE8) {
+				REX::ERROR("hooks: the UI's update is not where it was; the displays stay");
+				return;
+			}
+		}
+		for (const auto at : calls) {
+			const auto orig = reinterpret_cast<Advance_t>(REL::GetTrampoline().write_call<5>(base + at, Advance_Hook));
+			if (!g_advanceOrig) g_advanceOrig = orig;
+		}
 	}
 
 	void HoldTick(float a_dt)
@@ -2677,7 +2776,8 @@ namespace
 			}
 			const bool arm = led && g_now.Cockpit();
 			OwnTick(arm);
-			MirrorTick(arm && !kWays[g_way].own);
+			MirrorTick(arm && !kWay.own);
+			g_hudAway = g_hudGone && g_byUs && g_now.Cockpit();
 			SharpTick(g_byUs && g_now.Cockpit() ? g_sharp.load() : 0);
 		}
 		const bool hand = out && !held && !g_now.Cockpit();  // for a moment after it was put away in the cockpit it still counts as out
@@ -2830,6 +2930,7 @@ namespace
 			if (!PatchSlot(at, reinterpret_cast<void*>(a_new), old)) REX::ERROR("hooks: {} could not be hooked", a_name);
 		};
 		hook(RE::VTABLE::FirstPersonState[0], 12, &State_Hook, g_stateOrig, "the 1st-person view");
+		HookDisplays();
 		REX::INFO("hooks: installed");
 	}
 
@@ -2875,7 +2976,7 @@ namespace
 
 SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
 {
-	SFSE::Init(a_sfse, { .trampoline = true, .trampolineSize = 128 });
+	SFSE::Init(a_sfse, { .trampoline = true, .trampolineSize = 256 });
 	if (const auto* msg = SFSE::GetMessagingInterface(); !msg || !msg->RegisterListener(OnMessage)) {
 		REX::ERROR("could not register for SFSE messages");
 	}

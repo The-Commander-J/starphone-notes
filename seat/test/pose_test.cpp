@@ -277,6 +277,36 @@ int main()
 			if (goal[0] < 0.5F) CHECK(w[2].trans[2] < w[1].trans[2] && w[2].trans[2] < w[3].trans[2]);
 		}
 	}
+	{  // the shoulder drawn back takes the elbow along, the hand stays
+		Node above = Make(2, 0.0F, { 0, 0, 0 });
+		above.scale = 1;
+		std::array<Node, kBones> rest{};
+		const Vec at[kBones] = { { 0.02F, 0.08F, -0.30F }, { -0.17F, 0.07F, -0.255F }, { -0.30F, 0.11F, -0.49F }, { -0.30F, 0.35F, -0.51F } };
+		Node      up = above;
+		for (int b = 0; b < kBones; ++b) {
+			Node n = Make(b % 3, 0.3F * b, at[b]);
+			n.scale = 1;
+			rest[b] = LocalOf(up, n);
+			up = n;
+		}
+		Node wrist = Make(1, 0.7F, { -0.124F, 0.235F, -0.142F });
+		wrist.scale = 1;
+		const Mat loose = TurnWorld({ 0, 0, 1 }, 0.1F);
+		Vec       elbow[2]{};
+		for (int k = 0; k < 2; ++k) {
+			float      gap = -1;
+			const auto bones = Reach(rest, above, wrist, loose, loose, { -0.57F, -0.1F, -0.82F }, gap, { 0, k ? -0.08F : 0.0F, 0 });
+			Node       w[kBones], from = above;
+			for (int b = 0; b < kBones; ++b) ComposeWorld(from, bones[b], w[b]), from = w[b];
+			const Vec off = Sub(TransOf(w[3]), TransOf(wrist));
+			CHECK(gap < 1e-3F && Dot(off, off) < 1e-6F);
+			CHECK(std::fabs(Dot(TransOf(bones[2]), TransOf(bones[2])) - Dot(TransOf(rest[2]), TransOf(rest[2]))) < 1e-4F);
+			CHECK(std::fabs(Dot(TransOf(bones[3]), TransOf(bones[3])) - Dot(TransOf(rest[3]), TransOf(rest[3]))) < 1e-4F);
+			elbow[k] = TransOf(w[2]);
+		}
+		std::printf("elbow ahead %.3f, with the shoulder 8 cm back %.3f (up %.3f, %.3f; right %.3f, %.3f)\n", elbow[0][1], elbow[1][1], elbow[0][2], elbow[1][2], elbow[0][0], elbow[1][0]);
+		CHECK(elbow[1][1] < elbow[0][1] - 0.05F);
+	}
 	{  // a damaged file changes nothing
 		std::stringstream bad("hold 1 1 0 0");
 		Hold              h;

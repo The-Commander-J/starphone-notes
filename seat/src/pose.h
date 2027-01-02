@@ -209,14 +209,16 @@ namespace Pose
 	// how wrist and forearm are turned against the bone above when the arm is at ease, so that it is not wrung. The elbow
 	// goes towards a_elbow. a_gap: what the arm is too short by.
 	inline std::array<Node, kBones> Reach(const std::array<Node, kBones>& a_rest, const Node& a_above, const Node& a_wrist, const Mat& a_wristTurn,
-		const Mat& a_foreTurn, const Vec& a_elbow, float& a_gap)
+		const Mat& a_foreTurn, const Vec& a_elbow, float& a_gap, const Vec& a_shoulder = {})
 	{
 		std::array<Node, kBones> w{};
 		Node                     up = a_above;
 		for (int b = 0; b < kBones; ++b) ComposeWorld(up, a_rest[b], w[b]), up = w[b];
-		const Vec   shoulder = TransOf(w[1]), goal = TransOf(a_wrist);
 		const auto  length = [](const Vec& v) { return std::sqrt(Dot(v, v)); };
-		const float a = length(Sub(TransOf(w[2]), shoulder)), b = length(Sub(TransOf(w[3]), TransOf(w[2])));
+		// with the hand fixed and both bones as long as they are, the elbow only moves along when the shoulder does
+		const float a = length(Sub(TransOf(w[2]), TransOf(w[1]))), b = length(Sub(TransOf(w[3]), TransOf(w[2])));
+		const Vec   shoulder = Add(TransOf(w[1]), a_shoulder), goal = TransOf(a_wrist);
+		for (int i = 0; i < 3; ++i) w[1].trans[i] = shoulder[i];
 		const float far = length(Sub(goal, shoulder)), d = std::fmin(std::fmax(far, std::fabs(a - b) + 0.01F), a + b - 0.002F);
 		a_gap = std::fabs(far - d);
 		const Vec   to = Norm(Sub(goal, shoulder)), side = Norm(Sub(a_elbow, Scale(to, Dot(a_elbow, to))));
