@@ -11,7 +11,7 @@
 8. **Im Kampf nur die Taktikkarte von FleetLink:** Das StarPhone öffnet direkt dort, die anderen Bereiche sind gesperrt; wer die
    Karte verlässt, steckt es weg. War es beim Beginn des Kampfs schon draußen, bleibt es, wie es ist.
 
-## Stand 0.6.24
+## Stand 0.6.25
 
 Im Pilotensitz lehnt Starfield `ActionDataSlateOpen` ab (Protokoll zu 0.5.5), und auch der Animationsgraph nimmt das Ereignis dort
 nicht an (Protokoll zu 0.6.0). Seit 0.6.1 meldet das Mod dem StarPhone deshalb selbst, dass es draußen ist, und hängt dessen Modell ohne Arm vor
@@ -19,7 +19,7 @@ die Augen: an die Figur selbst (daneben schwimmt es beim Drehen des Schiffs weg,
 den Blick in Ruhestellung. Der freie Blick wird herausgerechnet, man kann also am StarPhone vorbeisehen. Mit der mittleren Maustaste
 (die Maus gehört wieder dem StarPhone) oder beim Loslassen des rechten Sticks geht der Blick von selbst zurück. Lage und Winkel stellt man in der App
 „Sitzhaltung“ ein, solange es im Pilotensitz draußen ist (Regel 7). Bei Start, Landung, Andocken und Gravsprung (2) lässt es sich nicht herausholen; das
-meldet Starfield selbst (`Spaceship::TakeOffEvent` und Verwandte). Es fehlen noch der Kampf (8) und der Wechsel aus der Außenansicht (5).
+meldet Starfield selbst (`Spaceship::TakeOffEvent` und Verwandte). Es fehlt noch der Kampf (8).
 
 Das StarPhone wird nach dem Kamerazug desselben Bildes gesetzt, sonst schwimmt es beim Wenden. Solange es draußen ist, schaltet das Mod Starfields eigenen freien
 Blick direkt in der Ich-Ansicht ein (unabhängig von der Tastenbelegung), Maus und rechter Stick drehen damit den Blick statt des Schiffs (Wunsch vom 30.12.2026, ersetzt für den rechten Stick Regel 4). Alle Knöpfe am Controller außer
@@ -45,6 +45,12 @@ dessen eigener linker Arm das StarPhone, das Ich-Modell bleibt aus (bestätigt v
 
 Ellbogen: Hand und Knochenlängen stehen fest, der Ellbogen kann also nur um die Linie Schulter-Hand kreisen („Seite“). Vor und zurück („Tiefe“, ab 0.6.24)
 geht er, indem die Schulter mitgeht. Cockpit-Anzeigen (`SpaceshipHudMenu`) sind ab 0.6.24 ausgeblendet, solange das StarPhone draußen ist, abschaltbar.
-Tiefenunschärfe: `fFirstPersonDOFStrength`, `bDepthOfFieldEnable:Display` und die Image Spaces des Data Handlers (leer) bewirkten nichts; jetzt am Himmel (`TES::sky`).
+Die Standardwerte
+sind seit 0.6.25 die des Commanders.
+
+Tiefenunschärfe: `fFirstPersonDOFStrength`, `bDepthOfFieldEnable:Display`, die Image Spaces des Data Handlers (leer) und die des Himmels (`TES::sky`, Stärke dort 0)
+sind es alle nicht. Seit 0.6.25 wieder ausgebaut. Offen: ob Starfields eigener Schalter dafür das StarPhone scharf macht.
+
+Außenansicht (5): Ab 0.6.25 wechselt das Herausholen von dort ins Cockpit und das Wegstecken wieder zurück. Noch nicht geprüft.
 
 Keine Abhängigkeit (Vorgabe des Commanders, 02.01.2027): Das Mod muss ohne Körper-Mod genauso funktionieren. Vor einer Veröffentlichung mit und ohne zu testen.

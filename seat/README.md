@@ -26,4 +26,4 @@ Protokoll: `Documents\My Games\Starfield\SFSE\Logs\StarPhoneSeat.log`.
 
 - Die Kamera-App hat ihre eigene Haltung; die Sitzhaltung kommt dort noch dazu.
 - Eine Haltung für alle Sitze.
-- Im Pilotensitz ist das StarPhone ohne Hand zu sehen; es hat dort eigene Werte.
+- Im Pilotensitz hat das StarPhone eigene Werte.

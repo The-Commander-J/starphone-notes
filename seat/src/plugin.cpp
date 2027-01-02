@@ -249,7 +249,6 @@ namespace
 	void                          LowerCamera();
 	void                          PlaceHeld();
 	void                          CheckOwn();  // after the camera
-	void                          HoldFocus();
 	std::mutex                    g_rootLock;
 	RE::NiPointer<RE::NiAVObject> g_root;
 	std::atomic_uint32_t          g_rootUpdates{ 0 };
@@ -387,7 +386,6 @@ namespace
 		LowerCamera();
 		PlaceHeld();
 		CheckOwn();
-		HoldFocus();
 		return r;
 	}
 
@@ -805,7 +803,6 @@ namespace
 	constexpr std::uint16_t kBothMarks = 0x1008;
 	std::atomic_bool        g_hudGone{ true };  // the ship's displays before the eyes go while the phone is out
 	std::atomic_bool        g_hudAway{ false };  // now
-	std::atomic_int         g_sharp{ 0 };  // depth of field while the phone is out in the cockpit: 0 as it is, 1 off
 
 	// every node below, parents first
 	void NodesBelow(RE::NiAVObject* a_top, std::vector<RE::NiAVObject*>& a_out, int a_depth = 0)
@@ -1419,8 +1416,8 @@ namespace
 	constexpr float kEyesStep = 0.02F;
 	constexpr int   kDefaults[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };  // found by trying in a seat
 	int             g_seatSteps[kLineCount] = { -47, 0, 14, -4, 1, 0, 0 };
-	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7, -12 };  // the same, in the cockpit
-	int             g_shipSteps[kLineCount] = { -5, 0, 1, -3, 0, 0, 0, 0, 0, 0, 7, -12 };     // the pilot's seat has its own
+	constexpr int   kShipDefaults[kLineCount] = { -5, 0, 1, -7, 0, 0, 0, 3, 1, -1, 7, -25 };  // the same, in the cockpit
+	int             g_shipSteps[kLineCount] = { -5, 0, 1, -7, 0, 0, 0, 3, 1, -1, 7, -25 };     // the pilot's seat has its own
 	bool            g_inShip = false;  // which of the two is in use and on the page
 
 	int*       Steps() { return g_inShip ? g_shipSteps : g_seatSteps; }
@@ -1463,7 +1460,7 @@ namespace
 		}
 		if (g_inShip) {
 			p += std::string(R"j({"choice":["Ausgeblendet (Standard)","Sichtbar"],"label":"Cockpit-Anzeigen","to":"hud:{i}","tabs":true,"selected":)j") + (g_hudGone ? "0" : "1") + "},";
-			p += R"j({"choice":["Unverändert","Aus"],"label":"Tiefenunschärfe","to":"sharp:{i}","tabs":true,"selected":)j" + std::to_string(g_sharp.load()) + "},";
+
 		}
 		int changed = g_inShip ? !g_hudGone : (g_mode != Mode::kAuto) + !g_hideRight;
 		p += std::string(R"({"kv":["Werte für",")") + (g_inShip ? "Pilotensitz" : "Sitzplätze") + R"("]},)";
@@ -1606,9 +1603,6 @@ namespace
 			} else if (target.starts_with("hud:")) {
 				g_hudGone = std::atoi(target.c_str() + 4) == 0;
 				g_saveAt = Clock::now() + 1s;
-			} else if (target.starts_with("sharp:")) {
-				g_sharp = std::clamp(std::atoi(target.c_str() + 6), 0, 1);
-				REX::INFO("app: depth of field way {}", g_sharp.load());
 			} else if (target.starts_with("mode:")) {
 				g_mode = Mode(std::clamp(std::atoi(target.c_str() + 5), 0, 2));
 				g_saveAt = Clock::now() + 1s;
@@ -1780,6 +1774,37 @@ namespace
 
 	void ReadGrip();
 
+	// From the outside view the phone comes out in the cockpit, and the view goes back when it was put away (rule 5).
+	std::atomic_int g_outside{ -1 };  // the view it came from
+
+	void OutsideTick()  // from the task
+	{
+		static int               tries = 0, last = -1;
+		static Clock::time_point next{};
+		const int                from = g_outside;
+		auto* const              camera = RE::PlayerCamera::GetSingleton();
+		const auto               now = Clock::now();
+		if (from != last) tries = 0, next = {}, last = from;
+		if (from < 0 || !camera || g_worldGone) return;
+		const bool inside = camera->QCameraEquals(RE::CameraState::kFirstPerson);
+		if (g_byUs) {
+			if (!inside && tries < 3 && now >= next) {
+				++tries;
+				next = now + 700ms;
+				camera->ForceFirstPerson();
+				REX::INFO("outside: into the cockpit, try {}, there {}", tries, camera->QCameraEquals(RE::CameraState::kFirstPerson));
+			}
+			if (inside) next = now + 450ms;  // after it was put away the phone goes down first
+			return;
+		}
+		if (inside && now < next) return;
+		if (inside && AtTheControls()) {
+			camera->SetCameraState(RE::CameraState(from));
+			REX::INFO("outside: back to view {}, there {}", from, camera->QCameraEquals(RE::CameraState(from)));
+		}
+		g_outside = -1;
+	}
+
 	bool Perform_Hook(void* a_data)
 	{
 		const auto data = reinterpret_cast<std::uintptr_t>(a_data);
@@ -1797,7 +1822,9 @@ namespace
 		const auto now = Look();
 		const bool ok = g_performOrig(a_data);
 		REX::INFO("action: {} -> {} (cockpit {})", open ? "open" : "close", ok, now.Cockpit());
-		if (ok || !open || !now.Cockpit() || g_worldGone) return ok;
+		const bool outside = now.pilot && now.camera == int(RE::CameraState::kFlight);
+		if (open && !ok && !now.Cockpit()) REX::INFO("action: seen from view {}, pilot {}", now.camera, now.pilot);
+		if (ok || !open || !(now.Cockpit() || outside) || g_worldGone) return ok;
 		if (const char* busy = Busy()) {
 			REX::INFO("cockpit: not now, {}", busy);
 			return false;
@@ -1806,6 +1833,7 @@ namespace
 		LogCockpit();
 		std::lock_guard lk(g_heldLock);
 		if (!g_held) g_held = MakeModel();
+		g_outside = g_held && outside ? now.camera : -1;
 		g_byUs = bool(g_held);
 		return g_byUs;
 	}
@@ -1988,72 +2016,6 @@ namespace
 			}
 		}
 		REX::INFO("cockpit: nothing to register with");
-	}
-
-	// No depth of field while the phone is out. fFirstPersonDOFStrength, bDepthOfFieldEnable (0.6.22) and the data
-	// handler's image spaces (0.6.23: it lists none) led nowhere. What the sky has blended for this picture is next.
-	std::atomic_bool g_blur{ false };  // it is to be off
-
-	struct Focus
-	{
-		RE::TESImageSpace::ImageSpaceSettings::DepthOfFieldSettings* at = nullptr;
-		float         was = 0;
-		std::uint32_t again = 0;  // how often it had come back
-	};
-	Focus      g_focus[3];
-	std::mutex g_focusLock;
-
-	void HoldFocus()  // from the task and after the camera
-	{
-		if (!g_blur || g_worldGone) return;
-		std::lock_guard lk(g_focusLock);
-		for (auto& f : g_focus) {
-			if (!f.at || !(f.at->StrengthValue.value > 0.0F)) continue;
-			f.at->StrengthValue.value = 0.0F;
-			++f.again;
-		}
-	}
-
-	void SharpTick(int a_way)
-	{
-		const bool on = a_way != 0;
-		if (on != g_blur) {
-			std::lock_guard lk(g_focusLock);
-			auto* const tes = RE::TES::GetSingleton();
-			auto* const sky = tes ? tes->sky : nullptr;
-			if (on) {
-				for (auto& f : g_focus) f = {};
-				if (!sky || !InGameImage(ReadPtr(reinterpret_cast<std::uintptr_t>(sky)))) {
-					REX::INFO("focus: no sky");
-				} else {
-					g_focus[0].at = &sky->imageSpaceSettings1.DepthOfField;
-					g_focus[1].at = &sky->imageSpaceSettings2.DepthOfField;
-					auto* const weather = sky->currentWeather;
-					auto* const space = weather && weather->Is(RE::FormType::kWTHS) ? weather->imageSpace : nullptr;
-					if (space && space->Is(RE::FormType::kIMGS)) g_focus[2].at = &space->settings.DepthOfField;
-					for (auto& f : g_focus) {
-						if (!f.at) {
-							REX::INFO("focus: none from the weather ({})", weather ? std::format("{:08X}", weather->GetFormID()) : "no weather");
-							continue;
-						}
-						const auto& d = *f.at;
-						f.was = d.StrengthValue.value;
-						REX::INFO("focus: mode {} strength {} near {} to {} opacity {}, far {} to {} opacity {}", d.Mode, f.was, d.NearStartValue.value, d.NearPlaneValue.value, d.NearOpacityValue.value,
-							d.FarStartValue.value, d.FarPlaneValue.value, d.FarOpacityValue.value);
-						if (d.Mode > 16 || !(f.was >= 0.0F && f.was <= 100.0F)) f.at = nullptr;  // not what it is thought to be
-					}
-				}
-			} else {
-				for (auto& f : g_focus) {
-					if (!f.at) continue;
-					REX::INFO("focus: back to {}, had come back {} times", f.was, f.again);
-					if (sky && f.at->StrengthValue.value == 0.0F) f.at->StrengthValue.value = f.was;
-					f = {};
-				}
-			}
-			g_blur = on;
-		}
-		HoldFocus();
 	}
 
 	// ---- the ship's displays before the eyes ----
@@ -2767,6 +2729,7 @@ namespace
 			}
 		}
 		const bool held = g_byUs;  // no arm then
+		OutsideTick();
 		HoldTick(dt);
 		{
 			bool led = false;
@@ -2778,7 +2741,7 @@ namespace
 			OwnTick(arm);
 			MirrorTick(arm && !kWay.own);
 			g_hudAway = g_hudGone && g_byUs && g_now.Cockpit();
-			SharpTick(g_byUs && g_now.Cockpit() ? g_sharp.load() : 0);
+
 		}
 		const bool hand = out && !held && !g_now.Cockpit();  // for a moment after it was put away in the cockpit it still counts as out
 		GripTick(dt, hand && g_now.camera == int(RE::CameraState::kFirstPerson) && !g_now.Seated() && !g_now.menu);
